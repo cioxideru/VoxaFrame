@@ -109,8 +109,14 @@ enum OfflineFileExporter {
             }
         }
         defer { observer.cancel() }
+        let started = ContinuousClock.now
         try await session.export(to: target, as: fileType)
         progress(1)
+        let bytes = (try? target.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
+        let elapsed = started.duration(to: .now).components.seconds
+        offlineExportLog.notice(
+            "export done videoId=\(video.id, privacy: .public) plan=\(String(describing: plan), privacy: .public) preset=\(preset, privacy: .public) type=\(ext, privacy: .public) bytes=\(bytes) elapsedS=\(elapsed)"
+        )
         return target
     }
 

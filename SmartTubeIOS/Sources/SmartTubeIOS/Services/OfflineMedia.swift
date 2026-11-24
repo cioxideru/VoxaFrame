@@ -74,7 +74,7 @@ enum OfflineMedia {
             throw OfflineLibraryError.invalidFile
         }
         let composition = AVMutableComposition()
-        let videoDuration = try await asset.load(.duration)
+        let videoDuration = try await mediaDuration(of: videoTrack, in: asset)
         guard
             let composedVideo = composition.addMutableTrack(
                 withMediaType: .video, preferredTrackID: kCMPersistentTrackID_Invalid)
@@ -87,13 +87,25 @@ enum OfflineMedia {
                 let composedAudio = composition.addMutableTrack(
                     withMediaType: .audio, preferredTrackID: kCMPersistentTrackID_Invalid)
             else { throw OfflineLibraryError.invalidFile }
-            let audioDuration = try await audio.load(.duration)
+            let audioDuration = try await mediaDuration(of: audioTrack, in: audio)
             try composedAudio.insertTimeRange(
                 CMTimeRange(start: .zero, duration: CMTimeMinimum(videoDuration, audioDuration)), of: audioTrack,
                 at: .zero)
             composedSound.append(composedAudio)
         }
         return (composition, composedSound)
+    }
+
+    /// YouTube's fragmented MP4 files carry the full length in `mdhd`, and AVFoundation adds the fragments to it:
+    /// the asset reports twice the real length. The last sample shows where the media really ends.
+    @MainActor static func mediaDuration(of track: AVAssetTrack, in asset: AVURLAsset) async throws -> CMTime {
+        let reported = try await asset.load(.duration)
+        guard try await track.load(.canProvideSampleCursors),
+            let last = track.makeSampleCursor(presentationTimeStamp: reported)
+        else { return reported }
+        let end = CMTimeAdd(last.presentationTimeStamp, last.currentSampleDuration)
+        guard end.isNumeric, end > .zero else { return reported }
+        return CMTimeMinimum(reported, end)
     }
 
     static func validLocalURL(_ url: URL) -> Bool {

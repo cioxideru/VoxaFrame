@@ -9,6 +9,9 @@ public enum OfflineFileExport: Equatable, Sendable {
     /// A Yandex voice-over is mixed over the original sound; mixing re-encodes the file.
     case mixVoiceOver
 
+    /// A saved MP4 variant can leave the app as a file; an HLS package (`.movpkg`) cannot.
+    public static func canShare(_ track: OfflineTrack) -> Bool { track.kind == .video }
+
     /// `video` comes from `OfflineCoordinator.playbackVideo`, which already guarantees a sound source.
     public static func plan(for video: Video) throws(OfflineFileExportError) -> Self {
         guard let file = video.localFileURL, file.isFileURL else { throw .invalidFile }
