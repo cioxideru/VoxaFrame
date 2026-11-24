@@ -46,6 +46,10 @@ final class VoiceOverTranslationController {
 
     /// Original-audio volume under the translation (music and effects stay audible).
     private static let duckedVolume: Float = 0.2
+    /// Also used when a shared offline file mixes the voice-over into its sound.
+    static func originalAudioVolume(keepsOriginalAudio: Bool) -> Float {
+        keepsOriginalAudio ? duckedVolume : 0
+    }
     /// Off: the original audio is muted while the translation plays.
     var keepsOriginalAudio = true {
         didSet { if case .playing = state { mainPlayer?.volume = originalAudioVolume } }
@@ -58,7 +62,7 @@ final class VoiceOverTranslationController {
     var testPlaybackRate: Float { voicePlayer.rate }
     var testPlaybackTime: Double { voicePlayer.currentTime().seconds }
     #endif
-    private var originalAudioVolume: Float { keepsOriginalAudio ? Self.duckedVolume : 0 }
+    private var originalAudioVolume: Float { Self.originalAudioVolume(keepsOriginalAudio: keepsOriginalAudio) }
     private static let pollInterval: ClosedRange<Int> = 5...30
     /// Consecutive network errors tolerated before giving up on the translation.
     private static let maxRequestErrors = 3

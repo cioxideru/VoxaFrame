@@ -29,6 +29,8 @@ tracks unfinished work, debt, missing verification, and decisions.
 
 ## Completed
 
+- [PLAN-0055: Share a downloaded video as one file](completed/offline-file-share.md) — Playback options prepare the chosen video, audio and Yandex voice-over as one MP4 (passthrough, or a re-encode for the voice-over mix) for the share sheet, plus Save to Disk on macOS; package checks and iOS/tvOS builds passed; HLS packages and the device check in OQ-0027.
+
 - [PLAN-0054: Resume follows YouTube's full completion](completed/remote-completion-resume.md) — a video YouTube reports as 100 % watched starts from the beginning and the older position saved on the device is dropped (OQ-0025); store tests, package checks, SwiftLint and iOS/tvOS/macOS builds passed.
 
 - [PLAN-0052: Personalized Shorts feed](completed/shorts-personal-feed.md) — signed in, the full-screen Shorts feed continues after the shelf with the account's `reel_watch_sequence` for the selected Brand Account, titles looked up in core, continuations bound to the sign-in and channel, search fallback without cookies; package checks, all builds, Codex review and Fable audit passed; device check in OQ-0026.

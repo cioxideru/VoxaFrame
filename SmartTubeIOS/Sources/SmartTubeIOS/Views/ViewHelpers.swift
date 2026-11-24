@@ -321,6 +321,7 @@ enum AppSymbol {
     static let xmark = "xmark"
     static let xmarkCircle = "xmark.circle.fill"
     static let share = "square.and.arrow.up"
+    static let saveToDisk = "square.and.arrow.down"
     static let openExternal = "arrow.up.right"
     static let copyDoc = "doc.on.doc"
     static let trash = "trash"

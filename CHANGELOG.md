@@ -8,6 +8,7 @@ All notable changes to VoxaFrame and its SmartTube predecessor are documented he
 
 ### Added
 
+- A downloaded video can leave the app as one file: Playback options on a library card prepare the chosen quality, audio and Yandex voice-over as one MP4 and open the share sheet for AirDrop, Files, Photos or a messenger; on Mac, Save to Disk is offered too. Video and a separately saved audio track are joined without re-encoding; a voice-over is mixed over the original sound at the player's volume, which re-encodes the video. Qualities saved as HLS packages cannot be exported yet (PLAN-0055).
 - The player timeline shows how much of the video has loaded ahead of the playhead: a lighter band between the played part and the empty track, on iPhone, iPad, Mac and Apple TV. Downloaded videos show the whole bar as loaded, and live streams show no band (PLAN-0051).
 
 ### Changed
