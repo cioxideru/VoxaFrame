@@ -482,3 +482,13 @@ Owners below are roles for follow-up, not evidence that someone has accepted a n
 - Test debt (review and audit nits): the deadline test in `ShortsSequenceMetadataTests` counts `hasPassed` calls
   instead of driving time; no direct test for the cancellation pass-through in `InnerTubeAPI+Shorts.swift`, for the
   absence of the token and Page ID in `postTV` log lines, or for the overlay hiding an empty title.
+
+## OQ-0027 — Sharing an offline video as a file
+
+- Status: open; owner: offline maintainer; basis: [PLAN-0055](exec-plans/completed/offline-file-share.md).
+- Device check: NOT RUN. On the iPad, prepare a file from a library card for a saved MP4 with sound, an MP4 with a
+  separate audio track and one with a Yandex voice-over; send each by AirDrop, save it to Files and Photos and open
+  it in a messenger; check that a VP9 or AV1 variant falls back to `.mov` or a re-encode instead of failing.
+- HLS packages (`.movpkg`) cannot be exported: AVFoundation exports no HLS asset, and the package layout is private.
+  Joining the cached segments into one file needs a separate decision; until then the button is disabled with a hint
+  to download an MP4 variant.

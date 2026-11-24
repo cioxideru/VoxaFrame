@@ -87,6 +87,11 @@ public enum AccessibilityID {
     public static var offlineTranslationPicker: String { "offline.translationPicker" }
     public static var offlineVideoPicker: String { "offline.videoPicker" }
     public static var offlinePlaySummary: String { "offline.playSummary" }
+    public static var offlineSharePrepare: String { "offline.share.prepare" }
+    public static var offlineShareProgress: String { "offline.share.progress" }
+    public static var offlineShareCancel: String { "offline.share.cancel" }
+    public static var offlineShareFile: String { "offline.share.file" }
+    public static var offlineShareSaveToDisk: String { "offline.share.saveToDisk" }
     public static func offlineQualityGroup(_ height: Int) -> String { "offline.quality.\(height)" }
     public static func offlineEntry(_ id: String) -> String { "offline.entry.\(id)" }
     public static func offlinePlay(_ id: String) -> String { "offline.play.\(id)" }

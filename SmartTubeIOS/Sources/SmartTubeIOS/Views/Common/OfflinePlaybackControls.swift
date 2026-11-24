@@ -15,6 +15,7 @@ struct OfflinePlaybackControls<Content: View>: View {
     @State private var pendingVideo: Video?
     @State private var error: String?
     @State private var preparing = false
+    @State private var share = OfflineFileShareModel()
 
     private var video: OfflineAsset? { selection.video(in: entry.assets) }
 
@@ -97,8 +98,18 @@ struct OfflinePlaybackControls<Content: View>: View {
                     }
                 }
                 if let error { Text(error).foregroundStyle(VFColor.danger) }
+                #if !os(tvOS)
+                if let video {
+                    OfflineShareFileSection(
+                        entry: entry, asset: video, audio: selection.audio(for: video, in: entry.assets),
+                        translation: selection.translation(in: entry.assets), model: share)
+                }
+                #endif
             }
             .accessibilityIdentifier(AccessibilityID.offlinePlaybackOptionsList)
+            // A prepared file holds the previous choices; closing the sheet drops it.
+            .onChange(of: selection) { share.reset() }
+            .onDisappear { share.reset() }
             .navigationTitle(Text("Playback options", bundle: .module))
             .toolbarTitleDisplayMode(.inline)
             .toolbar {

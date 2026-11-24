@@ -62,26 +62,38 @@ enum OfflineMedia {
             return AVPlayerItem(asset: asset)
         }
         guard validLocalURL(audioURL) else { throw OfflineLibraryError.invalidFile }
-        let audio = AVURLAsset(url: audioURL)
-        guard let videoTrack = try await asset.loadTracks(withMediaType: .video).first,
-            let audioTrack = try await audio.loadTracks(withMediaType: .audio).first
-        else { throw OfflineLibraryError.invalidFile }
-        let composition = AVMutableComposition()
-        let videoDuration = try await asset.load(.duration)
-        let audioDuration = try await audio.load(.duration)
-        guard
-            let composedVideo = composition.addMutableTrack(
-                withMediaType: .video, preferredTrackID: kCMPersistentTrackID_Invalid),
-            let composedAudio = composition.addMutableTrack(
-                withMediaType: .audio, preferredTrackID: kCMPersistentTrackID_Invalid)
-        else {
+        return AVPlayerItem(asset: try await composition(video: asset, sound: [AVURLAsset(url: audioURL)]).composition)
+    }
+
+    /// Picture from `video` and the first audio track of each `sound` asset on one timeline, each cut to the
+    /// picture's length. Playback and file export build their media the same way.
+    @MainActor static func composition(
+        video asset: AVURLAsset, sound: [AVURLAsset]
+    ) async throws -> (composition: AVMutableComposition, sound: [AVMutableCompositionTrack]) {
+        guard let videoTrack = try await asset.loadTracks(withMediaType: .video).first else {
             throw OfflineLibraryError.invalidFile
         }
+        let composition = AVMutableComposition()
+        let videoDuration = try await asset.load(.duration)
+        guard
+            let composedVideo = composition.addMutableTrack(
+                withMediaType: .video, preferredTrackID: kCMPersistentTrackID_Invalid)
+        else { throw OfflineLibraryError.invalidFile }
         try composedVideo.insertTimeRange(CMTimeRange(start: .zero, duration: videoDuration), of: videoTrack, at: .zero)
         composedVideo.preferredTransform = try await videoTrack.load(.preferredTransform)
-        try composedAudio.insertTimeRange(
-            CMTimeRange(start: .zero, duration: CMTimeMinimum(videoDuration, audioDuration)), of: audioTrack, at: .zero)
-        return AVPlayerItem(asset: composition)
+        var composedSound: [AVMutableCompositionTrack] = []
+        for audio in sound {
+            guard let audioTrack = try await audio.loadTracks(withMediaType: .audio).first,
+                let composedAudio = composition.addMutableTrack(
+                    withMediaType: .audio, preferredTrackID: kCMPersistentTrackID_Invalid)
+            else { throw OfflineLibraryError.invalidFile }
+            let audioDuration = try await audio.load(.duration)
+            try composedAudio.insertTimeRange(
+                CMTimeRange(start: .zero, duration: CMTimeMinimum(videoDuration, audioDuration)), of: audioTrack,
+                at: .zero)
+            composedSound.append(composedAudio)
+        }
+        return (composition, composedSound)
     }
 
     static func validLocalURL(_ url: URL) -> Bool {
