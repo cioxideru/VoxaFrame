@@ -461,4 +461,90 @@ final class OfflineTransferOverviewUITests: XCTestCase {
 
     }
 }
+/// Physical-device check of PLAN-0055 on the library already saved there (account and downloads stay as they are).
+/// Runs only when the runner gets `OFFLINE_SHARE_VIDEO` (an ID in the device's library) and optionally
+/// `OFFLINE_SHARE_VOICE` (`Off` or a voice-over language title); `OFFLINE_SHARE_EXPECT_HIDDEN=1` checks that an HLS
+/// variant gets no File section, and with `OFFLINE_SHARE_SWITCH_VARIANT=1` that choosing the other variant restores it.
+/// It leaves the app running with the prepared file in
+/// `tmp/OfflineShare`, so `devicectl device copy from` can fetch it for inspection.
+@MainActor
+final class OfflineFileShareDeviceUITests: XCTestCase {
+    private let app = XCUIApplication()
+
+    func testPreparedFileOpensShareSheet() throws {
+        let environment = ProcessInfo.processInfo.environment
+        guard let id = environment["OFFLINE_SHARE_VIDEO"], !id.isEmpty else {
+            throw XCTSkip("Physical-device check: set OFFLINE_SHARE_VIDEO to a saved video ID")
+        }
+        continueAfterFailure = false
+        app.launchArguments = ["--uitesting-disable-animations", "-AppleLanguages", "(en)", "-AppleLocale", "en_US"]
+        app.launch()
+        UITestHelpers.tapTab(named: "Offline videos", in: app, timeout: 15)
+        let options = app.buttons[AccessibilityID.offlinePlayOptions(id)].firstMatch
+        let library = list(AccessibilityID.offlineLibraryList)
+        XCTAssertTrue(library.waitForExistence(timeout: 10))
+        // A swipe's momentum can carry a card past between checks in a long library: drag half a screen at a time.
+        for _ in 0..<120 where !(options.exists && options.isHittable) {
+            let start = library.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.75))
+            start.press(
+                forDuration: 0.05, thenDragTo: library.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.35)),
+                withVelocity: .slow, thenHoldForDuration: 0.2)
+        }
+        XCTAssertTrue(options.isHittable, "No library card for \(id)")
+        attach("library")
+        options.tap()
+        if let voice = environment["OFFLINE_SHARE_VOICE"], !voice.isEmpty {
+            let picker = app.buttons[AccessibilityID.offlineTranslationPicker]
+            XCTAssertTrue(picker.waitForExistence(timeout: 5))
+            picker.tap()
+            let option = app.buttons[voice].firstMatch
+            XCTAssertTrue(option.waitForExistence(timeout: 5))
+            option.tap()
+        }
+        let prepare = app.buttons[AccessibilityID.offlineSharePrepare]
+        let sheet = list(AccessibilityID.offlinePlaybackOptionsList)
+        XCTAssertTrue(sheet.waitForExistence(timeout: 5))
+        if environment["OFFLINE_SHARE_EXPECT_HIDDEN"] == "1" {
+            // An HLS package: Playback options offer no File section at all.
+            for _ in 0..<3 { sheet.swipeUp() }
+            attach("options")
+            XCTAssertFalse(prepare.exists)
+            guard environment["OFFLINE_SHARE_SWITCH_VARIANT"] == "1" else { return }
+            // Choosing the entry's other (MP4) variant brings the File section back.
+            let picker = app.buttons[AccessibilityID.offlineVideoPicker]
+            for _ in 0..<3 where !picker.isHittable { sheet.swipeDown() }
+            let current = try XCTUnwrap(picker.value as? String)
+            picker.tap()
+            let other = app.buttons.matching(NSPredicate(format: "label != %@ AND label CONTAINS '1080p'", current))
+                .firstMatch
+            XCTAssertTrue(other.waitForExistence(timeout: 5))
+            attach("video-picker")
+            other.tap()
+        }
+        for _ in 0..<6 where !(prepare.exists && prepare.isHittable) { sheet.swipeUp() }
+        XCTAssertTrue(prepare.waitForExistence(timeout: 5))
+        attach("options")
+        prepare.tap()
+        let share = app.buttons[AccessibilityID.offlineShareFile].firstMatch
+        XCTAssertTrue(share.waitForExistence(timeout: 900), "File was not prepared")
+        attach("ready")
+        share.tap()
+        let airDrop = app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS 'AirDrop'"))
+            .firstMatch
+        XCTAssertTrue(airDrop.waitForExistence(timeout: 15), "Share sheet did not open")
+        attach("share-sheet")
+    }
+
+    private func list(_ identifier: String) -> XCUIElement {
+        let table = app.tables[identifier].firstMatch
+        return table.exists ? table : app.collectionViews[identifier].firstMatch
+    }
+
+    private func attach(_ name: String) {
+        let attachment = XCTAttachment(screenshot: app.screenshot())
+        attachment.name = name
+        attachment.lifetime = .keepAlways
+        add(attachment)
+    }
+}
 #endif

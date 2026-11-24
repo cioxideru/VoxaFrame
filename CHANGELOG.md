@@ -8,7 +8,7 @@ All notable changes to VoxaFrame and its SmartTube predecessor are documented he
 
 ### Added
 
-- A downloaded video can leave the app as one file: Playback options on a library card prepare the chosen quality, audio and Yandex voice-over as one MP4 and open the share sheet for AirDrop, Files, Photos or a messenger; on Mac, Save to Disk is offered too. Video and a separately saved audio track are joined without re-encoding; a voice-over is mixed over the original sound at the player's volume, which re-encodes the video. Qualities saved as HLS packages cannot be exported yet (PLAN-0055).
+- A downloaded video can leave the app as one file: Playback options on a library card prepare the chosen quality, audio and Yandex voice-over as one MP4 and open the share sheet for AirDrop, Files, Photos or a messenger; on Mac, Save to Disk is offered too. Video and a separately saved audio track are joined without re-encoding; a voice-over is mixed over the original sound at the player's volume, which re-encodes the video. Variants that can be shared carry a share mark on the library card and in the video picker; qualities saved as HLS packages cannot be exported yet, so the File section is hidden for them (PLAN-0055).
 - The player timeline shows how much of the video has loaded ahead of the playhead: a lighter band between the played part and the empty track, on iPhone, iPad, Mac and Apple TV. Downloaded videos show the whole bar as loaded, and live streams show no band (PLAN-0051).
 
 ### Changed
@@ -18,6 +18,8 @@ All notable changes to VoxaFrame and its SmartTube predecessor are documented he
 - When the saved Brand Account is no longer in the account's channel list, the app switches to the main account the same way as choosing it by hand: Home and Browse reload, an open Shorts feed closes and the tabs return to Home (PLAN-0052).
 
 ### Fixed
+
+- A downloaded video saved with a separate audio track no longer counts twice its real length: YouTube's video files made AVFoundation report double the duration, which also went into the offline player (PLAN-0055).
 
 - History follows the account order, so a video watched in the official YouTube app appears at the top instead of below every video played in VoxaFrame; a recent VoxaFrame watch YouTube has not listed yet stays on top. History refreshes when the tab or the app is shown again, keeping the pages already loaded (PLAN-0053).
 - Home opens with the first section in Settings › Visible Sections instead of always with Home (upstream #194). Shortcuts that open a section still work (PLAN-0050).

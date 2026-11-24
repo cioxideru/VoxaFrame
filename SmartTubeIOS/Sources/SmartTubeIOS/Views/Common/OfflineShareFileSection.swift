@@ -3,6 +3,7 @@ import SmartTubeIOSCore
 import SwiftUI
 
 /// Playback options: the chosen video, audio and voice-over as one file for AirDrop, Files, Photos or a messenger.
+/// Shown only for a variant `OfflineFileExport.canShare` accepts.
 struct OfflineShareFileSection: View {
     let entry: OfflineEntry
     let asset: OfflineAsset
@@ -14,8 +15,6 @@ struct OfflineShareFileSection: View {
     #if os(macOS)
     @State private var savesToDisk = false
     #endif
-
-    private var isPackage: Bool { asset.track.kind == .hls }
 
     var body: some View {
         Section {
@@ -51,7 +50,6 @@ struct OfflineShareFileSection: View {
                 Image(systemName: AppSymbol.share)
             }
         }
-        .disabled(isPackage)
         .accessibilityIdentifier(AccessibilityID.offlineSharePrepare)
     }
 
@@ -100,9 +98,7 @@ struct OfflineShareFileSection: View {
     }
 
     @ViewBuilder private var footer: some View {
-        if isPackage {
-            Text(OfflineFileExportError.systemPackage.localizedDescription)
-        } else if translation != nil {
+        if translation != nil {
             Text(
                 "The voice-over is mixed into the sound, so the video is re-encoded. This takes longer than sharing the saved file.",
                 bundle: .module)

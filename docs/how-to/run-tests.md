@@ -54,6 +54,16 @@ directory: on Xcode 27 this cleared the whole app data container despite the des
 Keep a device-container backup before hardware tests; remove only the exact fixture files from
 the running app/debugger, or leave them for the next calibration.
 
+## Offline file sharing on a physical iPad
+
+`OfflineFileShareDeviceUITests` uses the library already saved on the device and skips unless the runner gets a video
+ID. Pass the values with the `TEST_RUNNER_` prefix and select the suite with the device command above:
+`TEST_RUNNER_OFFLINE_SHARE_VIDEO=<saved ID>`, optionally `TEST_RUNNER_OFFLINE_SHARE_VOICE=Off|<language>`, and for an
+HLS variant `TEST_RUNNER_OFFLINE_SHARE_EXPECT_HIDDEN=1` (with `TEST_RUNNER_OFFLINE_SHARE_SWITCH_VARIANT=1` it then picks
+the entry's MP4 variant). The prepared file stays in the app's `tmp/OfflineShare`; fetch the folder with
+`xcrun devicectl device copy from … --source tmp/OfflineShare` and inspect it with `ffprobe`. Keep the iPad unlocked and
+confirm UI automation on it the first time.
+
 ## Local offline-library acceptance
 
 Run `python3 scripts/shorts-media-fixture.py --port 18766` with the same FFmpeg requirement,

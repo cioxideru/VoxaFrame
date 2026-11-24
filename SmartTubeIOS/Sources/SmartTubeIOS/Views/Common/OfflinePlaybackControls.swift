@@ -99,7 +99,7 @@ struct OfflinePlaybackControls<Content: View>: View {
                 }
                 if let error { Text(error).foregroundStyle(VFColor.danger) }
                 #if !os(tvOS)
-                if let video {
+                if let video, OfflineFileExport.canShare(video.track) {
                     OfflineShareFileSection(
                         entry: entry, asset: video, audio: selection.audio(for: video, in: entry.assets),
                         translation: selection.translation(in: entry.assets), model: share)
@@ -142,7 +142,24 @@ struct OfflinePlaybackControls<Content: View>: View {
                 if videos.count > 1 {
                     Picker(selection: $selection.videoID) {
                         ForEach(videos) { asset in
+                            #if os(tvOS)
                             Text(OfflineDetailPresentation.savedVideoLabel(asset)).tag(Optional(asset.id))
+                            #else
+                            // The share mark tells which variants the File section can export.
+                            Group {
+                                if OfflineFileExport.canShare(asset.track) {
+                                    Label {
+                                        Text(OfflineDetailPresentation.savedVideoLabel(asset))
+                                    } icon: {
+                                        Image(systemName: AppSymbol.share)
+                                    }
+                                    .accessibilityValue(Text("Can be shared as a file", bundle: .module))
+                                } else {
+                                    Text(OfflineDetailPresentation.savedVideoLabel(asset))
+                                }
+                            }
+                            .tag(Optional(asset.id))
+                            #endif
                         }
                     } label: {
                         Text("Video", bundle: .module)

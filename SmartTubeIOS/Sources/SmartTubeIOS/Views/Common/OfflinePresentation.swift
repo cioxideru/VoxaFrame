@@ -119,6 +119,14 @@ enum OfflinePresentation {
         let track: OfflineTrack
         let status: JobStatus
         var id: String { track.id }
+        /// A finished MP4 video variant; the card marks it because Playback options can share it as a file.
+        var isShareable: Bool {
+            #if os(tvOS)
+            false
+            #else
+            status == .completed && OfflineFileExport.canShare(track)
+            #endif
+        }
         var accent: AppSettings.AccentColorChoice {
             switch part(of: track) {
             case .audio: .green

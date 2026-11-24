@@ -120,7 +120,9 @@ private struct OfflineTrackBadge: View {
             case .downloading, .resolving:
                 ProgressView().controlSize(.small)
             case .completed:
-                EmptyView()
+                if item.isShareable {
+                    Image(systemName: AppSymbol.share).foregroundStyle(.secondary)
+                }
             default:
                 Image(systemName: item.status.label.symbol)
                     .foregroundStyle(item.status.label.style)
@@ -136,7 +138,9 @@ private struct OfflineTrackBadge: View {
         }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(
-            Text("offline.statusLine \(Text(item.label)) \(item.status.label.text)", bundle: .module))
+            Text("offline.statusLine \(Text(item.label)) \(item.status.label.text)", bundle: .module)
+        )
+        .accessibilityValue(item.isShareable ? Text("Can be shared as a file", bundle: .module) : Text(verbatim: ""))
     }
 }
 
