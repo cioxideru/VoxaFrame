@@ -81,6 +81,9 @@ public struct OfflineEntry: Codable, Sendable, Identifiable {
     public var assets: [OfflineAsset] = []
     /// Absent in manifests written before offline SponsorBlock support.
     public var sponsor: OfflineSponsorSegments?
+    /// The cover image saved in the library directory, so offline playback shows artwork without the network.
+    /// Absent until it was fetched, and in manifests written before saved artwork.
+    public var artworkFilename: String?
 }
 public struct OfflineJob: Codable, Sendable, Identifiable {
     public enum State: String, Codable, Sendable { case queued, resolving, downloading, completed, failed, cancelled }
@@ -493,10 +496,14 @@ public actor OfflineLibraryStore {
             for index in next.entries.indices where removesAll || next.entries[index].id == removal.videoID {
                 next.entries[index].assets.removeAll { removal.assetIDs.contains($0.id) }
             }
-            next.entries.removeAll { entry in
+            let dropped = next.entries.filter { entry in
                 (removesAll || entry.id == removal.videoID) && entry.assets.isEmpty
                     && !next.jobs.contains(where: { $0.videoID == entry.id })
             }
+            for url in dropped.compactMap({ $0.artworkFilename.flatMap(artworkLocation) }) {
+                try removeIfPresent(url)
+            }
+            next.entries.removeAll { entry in dropped.contains { $0.id == entry.id } }
         }
         guard !(next.pendingRemovals ?? []).isEmpty else { return next }
         next.pendingRemovals = nil
@@ -570,5 +577,39 @@ public actor OfflineLibraryStore {
         url.isFileURL
             && url.absoluteURL.resolvingSymlinksInPath().standardizedFileURL.path
                 .hasPrefix(directory.absoluteURL.resolvingSymlinksInPath().standardizedFileURL.path + "/")
+    }
+}
+
+/// Covers saved with entries. Same file, so the store keeps its writes and file helpers private.
+extension OfflineLibraryStore {
+    /// Saves the cover image bytes for a saved video, replacing an earlier one. No-op when the video was removed.
+    @discardableResult public func setArtwork(videoID: String, data: Data) throws -> OfflineSnapshot {
+        var next = try snapshot()
+        guard !data.isEmpty, let index = next.entries.firstIndex(where: { $0.id == videoID }) else { return next }
+        let filename = "artwork-\(UUID().uuidString)"
+        let url = directory.appendingPathComponent(filename)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        try data.write(to: url, options: .atomic)
+        let previous = next.entries[index].artworkFilename
+        next.entries[index].artworkFilename = filename
+        let committed: OfflineSnapshot
+        do { committed = try commit(next) } catch {
+            try? removeIfPresent(url)
+            throw error
+        }
+        if let previous, let old = artworkLocation(previous) { try? removeIfPresent(old) }
+        return committed
+    }
+    /// The saved cover of a video, when one exists on disk.
+    public func artworkURL(videoID: String) throws -> URL? {
+        guard let filename = try snapshot().entries.first(where: { $0.id == videoID })?.artworkFilename,
+            let url = artworkLocation(filename), fileExists(url)
+        else { return nil }
+        return url
+    }
+    /// Only a plain name inside the library directory; a manifest never points elsewhere.
+    private func artworkLocation(_ filename: String) -> URL? {
+        guard filename.hasPrefix("artwork-"), !filename.contains("/"), !filename.contains("..") else { return nil }
+        return directory.appendingPathComponent(filename)
     }
 }

@@ -18,15 +18,18 @@ struct OfflinePlaybackControls<Content: View>: View {
     @State private var share = OfflineFileShareModel()
 
     private var video: OfflineAsset? { selection.video(in: entry.assets) }
+    /// The audio file played alone when the entry has no saved picture.
+    private var audioOnly: OfflineAsset? { selection.audioOnly(in: entry.assets) }
+    private var playable: OfflineAsset? { video ?? audioOnly }
 
     var body: some View {
         VStack(alignment: .leading, spacing: VFSpace.s4) {
             HStack(spacing: VFSpace.s12) {
                 content.frame(maxWidth: .infinity, alignment: .leading)
-                if let video {
+                if let playable {
                     VStack(spacing: VFSpace.s4) {
                         Button {
-                            play(entry, asset: video)
+                            play(entry, asset: playable)
                         } label: {
                             Label {
                                 Text("Play", bundle: .module)
@@ -96,6 +99,32 @@ struct OfflinePlaybackControls<Content: View>: View {
                         .disabled(preparing)
                         .accessibilityIdentifier(AccessibilityID.offlinePlay(video.id))
                     }
+                } else if let audioOnly {
+                    Section {
+                        Label {
+                            Text(
+                                "Audio only · \(audioOnlyLabel(audioOnly))", bundle: .module
+                            )
+                        } icon: {
+                            Image(systemName: AppSymbol.audioOnly)
+                        }
+                        .accessibilityIdentifier(AccessibilityID.offlinePlaySummary)
+                        Button {
+                            play(entry, asset: audioOnly)
+                        } label: {
+                            Label {
+                                Text("Play", bundle: .module)
+                            } icon: {
+                                if preparing { ProgressView() } else { Image(systemName: AppSymbol.play) }
+                            }
+                            .frame(maxWidth: .infinity)
+                        }
+                        .buttonStyle(.vfProminent)
+                        .disabled(preparing)
+                        .accessibilityIdentifier(AccessibilityID.offlinePlay(audioOnly.id))
+                    } footer: {
+                        Text("Add a video quality in Library to watch the picture.", bundle: .module)
+                    }
                 }
                 if let error { Text(error).foregroundStyle(VFColor.danger) }
                 #if !os(tvOS)
@@ -137,7 +166,8 @@ struct OfflinePlaybackControls<Content: View>: View {
         let video = selection.video(in: entry.assets)
         let includesAudio = video?.track.hasAudio == true || video?.track.kind == .hls
         let showsAudio = video != nil && !audio.isEmpty && (includesAudio || audio.count > 1)
-        if videos.count > 1 || showsAudio || !translations.isEmpty {
+        let showsAudioOnly = video == nil && audio.count > 1
+        if videos.count > 1 || showsAudio || showsAudioOnly || !translations.isEmpty {
             Group {
                 if videos.count > 1 {
                     Picker(selection: $selection.videoID) {
@@ -187,6 +217,7 @@ struct OfflinePlaybackControls<Content: View>: View {
                             .font(.footnote).foregroundStyle(.secondary)
                     }
                 }
+                if showsAudioOnly { audioOnlyPicker(audio) }
                 if !translations.isEmpty {
                     Picker(
                         selection: Binding(get: { selection.translationID }, set: { selection.chooseTranslation($0) })
@@ -208,16 +239,43 @@ struct OfflinePlaybackControls<Content: View>: View {
         }
     }
 
+    /// Which saved audio file plays when the entry has no picture.
+    private func audioOnlyPicker(_ audio: [OfflineTrack]) -> some View {
+        Picker(
+            selection: Binding(
+                get: { selection.audioOnly(in: entry.assets)?.id },
+                set: { selection.audioID = $0 }
+            )
+        ) {
+            ForEach(OfflineDetailPresentation.savedAudioOptions(audio)) { option in
+                Text(option.label).tag(option.id)
+            }
+        } label: {
+            Text("Audio", bundle: .module)
+        }
+        .accessibilityIdentifier(AccessibilityID.offlineAudioPicker)
+    }
+
+    /// The same distinct label the audio picker shows for this file.
+    private func audioOnlyLabel(_ asset: OfflineAsset) -> String {
+        let saved = entry.assets.filter { $0.track.kind == .audio }.map(\.track)
+        return OfflineDetailPresentation.savedAudioOptions(saved).first { $0.id == asset.id }?.label
+            ?? OfflineDetailPresentation.audioLabel(asset.track)
+    }
+
     private func play(_ entry: OfflineEntry, asset: OfflineAsset) {
         offlinePlaybackLog.notice("[offline-start] tap videoId=\(entry.id, privacy: .public)")
-        let audio = selection.audio(for: asset, in: entry.assets)
         let translation = selection.translation(in: entry.assets)
         preparing = true
         Task {
             defer { preparing = false }
             do {
-                let video = try await coordinator.playbackVideo(
-                    entry: entry, videoAsset: asset, audio: audio, translation: translation)
+                let video =
+                    asset.track.kind == .audio
+                    ? try await coordinator.playbackVideo(entry: entry, audioOnly: asset, translation: translation)
+                    : try await coordinator.playbackVideo(
+                        entry: entry, videoAsset: asset, audio: selection.audio(for: asset, in: entry.assets),
+                        translation: translation)
                 if showsOptions {
                     pendingVideo = video
                     showsOptions = false

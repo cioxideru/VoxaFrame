@@ -256,12 +256,14 @@ enum OfflinePresentation {
         Set(entries.filter(isPlayable).map(\.id))
     }
 
-    /// Mirrors `OfflineCoordinator.playbackVideo`: a package, a file with sound, or a file plus a saved audio track.
+    /// Mirrors `OfflineCoordinator.playbackVideo`: a package, a file with sound, a file plus a saved audio track,
+    /// or a saved audio track alone.
     static func isPlayable(_ entry: OfflineEntry) -> Bool {
         let hasAudio = entry.assets.contains { $0.track.kind == .audio }
-        return entry.assets.contains { asset in
-            asset.track.kind == .hls || asset.track.kind == .video && (asset.track.hasAudio || hasAudio)
-        }
+        return entry.isAudioOnly
+            || entry.assets.contains { asset in
+                asset.track.kind == .hls || asset.track.kind == .video && (asset.track.hasAudio || hasAudio)
+            }
     }
 
     static func parts(_ entry: OfflineEntry) -> [Part] {
@@ -321,6 +323,16 @@ enum OfflinePresentation {
             return String(localized: "offline.partSize \(part.title) \(bytesText(bytes))", bundle: .module)
         }
         return lines.isEmpty ? nil : lines.formatted(.list(type: .and, width: .narrow))
+    }
+
+    /// "Audio only · 8 MB" for an entry saved without a picture; nil for any other entry.
+    static func audioOnlyText(_ entry: OfflineEntry, sizes: OfflineDiskSizes) -> String? {
+        guard entry.isAudioOnly else { return nil }
+        let bytes = entry.assets.reduce(Int64(0)) {
+            $0 + (sizes.assets[OfflineSizes.key(videoID: entry.id, trackID: $1.track.id)] ?? 0)
+        }
+        let title = String(localized: "Audio only", bundle: .module)
+        return bytes > 0 ? "\(title) · \(bytesText(bytes))" : title
     }
 
     static func languageName(_ code: String) -> String {

@@ -53,7 +53,7 @@ extension PlayerControlsOverlay {
             ) { showSpeedPicker = true }
             .playerOptionPanelTrigger(.speed)
 
-            if !vm.isAudioOnlyMode {
+            if !vm.showsAudioArtwork {
                 quickAccessButton(
                     systemImage: AppSymbol.videoQuality,
                     label: qualityLabel,

@@ -76,4 +76,48 @@ public enum OfflineSelection {
         if let translation { tracks.append(.translation(translation)) }
         return tracks
     }
+
+    /// Audio-only choices: the direct audio files. An HLS rendition always carries the picture, so a dubbed
+    /// track that exists only inside HLS is not offered here.
+    public static func audioOnlyChoices(in catalog: [OfflineTrack]) -> [OfflineTrack] {
+        catalog.filter { $0.kind == .audio }
+    }
+    /// One audio file and the optional voice-over, with no video track.
+    public static func audioOnlyTracks(
+        audio: OfflineTrack, translation: String?, catalog: [OfflineTrack]
+    ) throws -> [OfflineTrack] {
+        guard audioOnlyChoices(in: catalog).contains(audio) else { throw OfflineLibraryError.unavailable }
+        return [audio] + (translation.map { [.translation($0)] } ?? [])
+    }
+}
+
+/// How saved media becomes one player item. Pure, so the rules are testable without AVFoundation.
+public enum OfflineLocalSource: Equatable, Sendable {
+    /// A system HLS package; its sound is inside, a separate audio file is refused.
+    case package
+    /// One file with the picture and, if it has one, its own sound.
+    case file
+    /// A picture file plus a separate audio file on one timeline.
+    case composed
+    /// A saved audio file alone; the player shows the artwork instead of a picture.
+    case audioOnly
+
+    public static func decide(isPackage: Bool, hasSeparateAudio: Bool, isAudioOnly: Bool) throws -> Self {
+        if isAudioOnly {
+            guard !isPackage, !hasSeparateAudio else { throw OfflineLibraryError.unavailable }
+            return .audioOnly
+        }
+        if isPackage {
+            guard !hasSeparateAudio else { throw OfflineLibraryError.unavailable }
+            return .package
+        }
+        return hasSeparateAudio ? .composed : .file
+    }
+}
+
+public extension OfflineEntry {
+    /// Saved audio and no saved picture: plays as sound with the artwork.
+    var isAudioOnly: Bool {
+        !assets.contains { [.video, .hls].contains($0.track.kind) } && assets.contains { $0.track.kind == .audio }
+    }
 }

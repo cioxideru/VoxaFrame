@@ -345,7 +345,8 @@ struct OfflineVideosView: View {
                 entry: entry, title: title, isSelected: isSelected,
                 status: OfflinePresentation.entryStatus(entry, jobs: snapshot.jobs),
                 tracks: OfflinePresentation.trackBadges(entry, jobs: snapshot.jobs),
-                progress: watchProgress[entry.id])
+                progress: watchProgress[entry.id],
+                audioOnlyText: OfflinePresentation.audioOnlyText(entry, sizes: assetSizes))
             OfflinePlaybackControls(entry: entry) { video in
                 #if os(iOS)
                 router.open(video: video, api: api)
