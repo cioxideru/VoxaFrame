@@ -28,6 +28,18 @@ struct PhoneCallInterruptionFlagTests {
         #expect(vm.wasPlayingBeforeInterruption == false)
     }
 
+    @Test("A second .began during an interruption keeps the first answer, so .ended still resumes (PLAN-0056)")
+    func repeatedBeganKeepsWasPlaying() {
+        let vm = PlaybackViewModel()
+        vm.isPlaying = true
+        vm.beginAudioInterruption()
+        // The first .began paused the player before the second one (a call during Siri) arrives.
+        vm.isPlaying = false
+        vm.beginAudioInterruption()
+        #expect(vm.isHandlingAudioInterruption)
+        #expect(vm.wasPlayingBeforeInterruption)
+    }
+
     @Test("playerWentSilent ignores a rate-drop caused by an audio interruption pause")
     func playerWentSilentIgnoresInterruptionPause() {
         let isPlaying = true

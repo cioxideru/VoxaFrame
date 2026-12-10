@@ -20,6 +20,19 @@ private func makeNonisolatedArtworkProvider(image: UIImage) -> (CGSize) -> UIIma
 }
 #endif
 
+// MARK: - Audio interruption state
+
+extension PlaybackViewModel {
+    /// Marks an audio interruption as started. The system can send a second `.began` (a call during Siri) while the
+    /// first is still being handled; by then `isPlaying` is already false, so only the first one records it.
+    func beginAudioInterruption() {
+        if !isHandlingAudioInterruption {
+            wasPlayingBeforeInterruption = isPlaying
+        }
+        isHandlingAudioInterruption = true
+    }
+}
+
 // MARK: - Now Playing (lock screen + Dynamic Island)
 
 #if canImport(UIKit)
@@ -44,8 +57,7 @@ extension PlaybackViewModel {
                 playerLog.notice("[interruption] began — pausing player")
                 Task { @MainActor [weak self] in
                     guard let self else { return }
-                    self.wasPlayingBeforeInterruption = self.isPlaying
-                    self.isHandlingAudioInterruption = true
+                    self.beginAudioInterruption()
                     self.cancelStallRecovery()
                     self.cancelBackgroundQualityUpgrade()
                     self.playbackDemand.pause()
