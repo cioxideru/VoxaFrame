@@ -161,6 +161,9 @@ public enum AccessibilityID {
     public static var settingsShowQueueTabToggle: String { "settings.showQueueTabToggle" }
     public static var settingsPreferredQualityPicker: String { "settings.preferredQualityPicker" }
     public static var settingsConcurrentDownloadsPicker: String { "settings.concurrentDownloadsPicker" }
+    public static var settingsNotificationsSection: String { "settings.notifications" }
+    public static var settingsNewUploadsToggle: String { "settings.newUploadsToggle" }
+    public static var settingsNotificationsDenied: String { "settings.notifications.denied" }
     public static var settingsSeekBackRow: String { "settings.seekBackRow" }
     public static var settingsAccentColorPicker: String { "settings.accentColorPicker" }
     public static var settingsChangePINButton: String { "settings.changePINButton" }

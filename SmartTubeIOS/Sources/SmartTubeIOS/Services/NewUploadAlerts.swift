@@ -1,0 +1,318 @@
+#if !os(tvOS)
+import Foundation
+import SmartTubeIOSCore
+import UserNotifications
+import os
+
+private let uploadLog = Logger(subsystem: appSubsystem, category: "NewUploads")
+
+// MARK: - Seams
+
+/// Where fresh uploads come from, newest first. Empty on any failure.
+protocol UploadFeedSource: Sendable {
+    func latestUploads() async -> [Video]
+}
+
+/// Raises the notifications. Production: `UNUserNotificationCenter`.
+protocol UploadNotificationPosting: Sendable {
+    func isAuthorized() async -> Bool
+    func requestAuthorization() async -> Bool
+    func post(_ video: Video) async
+}
+
+/// Requests and cancels the iOS background refresh. A no-op on macOS.
+@MainActor
+protocol UploadRefreshScheduling {
+    func schedule(earliest: Date)
+    func cancel()
+}
+
+// MARK: - Production sources
+
+/// Locally followed channels: RSS first, InnerTube channel page as fallback (shared TTL cache).
+struct FollowedChannelsUploadSource: UploadFeedSource {
+    let api: any InnerTubeAPIProtocol
+    func latestUploads() async -> [Video] {
+        await LocalSubscriptionFeedService.shared.fetchFeed(api: api)
+    }
+}
+
+/// Active YouTube channel feeds added under RSS, except channels already followed (fetched above).
+struct RSSChannelFeedsUploadSource: UploadFeedSource {
+    var feeds: RSSFeedStore = .shared
+    var followed: LocalSubscriptionStore = .shared
+    var session: URLSession = .shared
+
+    func latestUploads() async -> [Video] {
+        let followedIDs = Set(await followed.allChannels().map(\.id))
+        let targets = await feeds.allFeeds().compactMap { feed -> (URL, String)? in
+            guard feed.isActive, let id = RSSFeedInfo.channelId(from: feed.feedURL), !followedIDs.contains(id)
+            else { return nil }
+            return (feed.feedURL, id)
+        }
+        var videos: [Video] = []
+        for (url, channelID) in targets {
+            guard !Task.isCancelled else { return [] }
+            guard let (data, response) = try? await session.data(from: url),
+                let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode)
+            else { continue }
+            let parsed = parseYouTubeRSS(data, channelId: channelID)
+            if parsed.isValidFeed { videos += parsed.videos }
+        }
+        return videos
+    }
+}
+
+/// The signed-in account's subscriptions: one page of the feed the Subscriptions section loads.
+struct AccountSubscriptionsUploadSource: UploadFeedSource {
+    let api: any InnerTubeAPIProtocol
+    func latestUploads() async -> [Video] {
+        (try? await api.fetchSubscriptions(continuationToken: nil).videos) ?? []
+    }
+}
+
+// MARK: - Notification content
+
+enum NewUploadNotificationContent {
+    static let identifierPrefix = "upload."
+
+    static func identifier(for video: Video) -> String { identifierPrefix + video.id }
+    static func isUploadAlert(_ identifier: String) -> Bool { identifier.hasPrefix(identifierPrefix) }
+
+    static func make(for video: Video) -> UNMutableNotificationContent {
+        let content = UNMutableNotificationContent()
+        content.title =
+            video.channelTitle.isEmpty ? String(localized: "New video", bundle: .module) : video.channelTitle
+        content.body = video.title
+        content.sound = .default
+        content.threadIdentifier = NewUploadDetector.channelKey(for: video) ?? "uploads"
+        content.userInfo = [NotificationTapRouter.urlKey: SmartTubeRoute.video(id: video.id).url.absoluteString]
+        return content
+    }
+}
+
+struct SystemUploadNotificationPoster: UploadNotificationPosting {
+    static let thumbnailTimeout: TimeInterval = 8
+
+    func isAuthorized() async -> Bool { await LocalNotificationPermission.isAuthorized() }
+    func requestAuthorization() async -> Bool { await LocalNotificationPermission.request() }
+
+    func post(_ video: Video) async {
+        let content = NewUploadNotificationContent.make(for: video)
+        if let attachment = await thumbnailAttachment(for: video) { content.attachments = [attachment] }
+        let request = UNNotificationRequest(
+            identifier: NewUploadNotificationContent.identifier(for: video), content: content, trigger: nil)
+        do {
+            try await UNUserNotificationCenter.current().add(request)
+        } catch {
+            uploadLog.error("post failed: \(error.localizedDescription, privacy: .public)")
+        }
+    }
+
+    /// One small image request per notification; skipped on failure or cancellation.
+    private func thumbnailAttachment(for video: Video) async -> UNNotificationAttachment? {
+        guard let url = video.thumbnailURL, !Task.isCancelled else { return nil }
+        var request = URLRequest(url: url)
+        request.timeoutInterval = Self.thumbnailTimeout
+        guard let (data, response) = try? await URLSession.shared.data(for: request),
+            let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode), !data.isEmpty
+        else { return nil }
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent("upload-\(video.id).jpg")
+        guard (try? data.write(to: file, options: .atomic)) != nil else { return nil }
+        return try? UNNotificationAttachment(identifier: "thumbnail", url: file)
+    }
+}
+
+// MARK: - NewUploadAlerts
+
+/// Opt-in notifications for new uploads. Checks when the app becomes active (throttled), from the
+/// iOS background refresh, and on a timer while the macOS app runs. The first sight of a channel
+/// only seeds the store; afterwards one notification per new video, grouped by channel.
+@MainActor
+public final class NewUploadAlerts {
+    public static let shared = NewUploadAlerts()
+
+    private var localSources: [any UploadFeedSource] = []
+    private var accountSource: (any UploadFeedSource)?
+    /// Brings the account session up to date and returns whether it is signed in.
+    private var prepareAccount: @MainActor () async -> Bool = { false }
+    private var settings: @MainActor () -> AppSettings = { AppSettings() }
+    private var playbackYielding: @MainActor () -> Bool = { false }
+    private let poster: any UploadNotificationPosting
+    private let store: SeenUploadsStore
+    private let scheduler: any UploadRefreshScheduling
+    private let now: @Sendable () -> Date
+    private let sleep: @Sendable (TimeInterval) async throws -> Void
+    private var inFlight = false
+    private var timer: Task<Void, Never>?
+
+    private convenience init() {
+        self.init(poster: SystemUploadNotificationPoster(), store: .shared, scheduler: Self.systemScheduler())
+    }
+
+    init(
+        poster: any UploadNotificationPosting, store: SeenUploadsStore, scheduler: any UploadRefreshScheduling,
+        now: @escaping @Sendable () -> Date = { Date() },
+        sleep: @escaping @Sendable (TimeInterval) async throws -> Void = {
+            try await ContinuousClock().sleep(for: .seconds($0))
+        }
+    ) {
+        self.poster = poster
+        self.store = store
+        self.scheduler = scheduler
+        self.now = now
+        self.sleep = sleep
+    }
+
+    /// Production wiring, from the app entry before launch finishes.
+    public func configure(
+        api: InnerTubeAPI, settings: SettingsStore, prepareAccount: @escaping @MainActor () async -> Bool
+    ) {
+        configure(
+            localSources: [FollowedChannelsUploadSource(api: api), RSSChannelFeedsUploadSource()],
+            accountSource: AccountSubscriptionsUploadSource(api: api), prepareAccount: prepareAccount,
+            settings: { settings.settings }, playbackYielding: { PlaybackDemandCoordinator.shared.isYielding })
+    }
+
+    func configure(
+        localSources: [any UploadFeedSource], accountSource: (any UploadFeedSource)?,
+        prepareAccount: @escaping @MainActor () async -> Bool, settings: @escaping @MainActor () -> AppSettings,
+        playbackYielding: @escaping @MainActor () -> Bool
+    ) {
+        self.localSources = localSources
+        self.accountSource = accountSource
+        self.prepareAccount = prepareAccount
+        self.settings = settings
+        self.playbackYielding = playbackYielding
+    }
+
+    // MARK: Settings
+
+    /// Asks for notification permission (the offline downloads' flow; the prompt appears once).
+    /// Returns whether notifications can be shown; the caller keeps the toggle off otherwise.
+    public func requestPermission() async -> Bool {
+        if await poster.isAuthorized() { return true }
+        return await poster.requestAuthorization()
+    }
+
+    /// The toggle changed. On: seed now and request background refresh. Off: forget the seen
+    /// videos (turning it on later seeds again instead of announcing a backlog) and cancel refresh.
+    public func enabledChanged(_ enabled: Bool) async {
+        if enabled {
+            scheduleNextRefresh()
+            #if os(macOS)
+            startTimer()
+            #endif
+            await check(.enabled)
+        } else {
+            timer?.cancel()
+            timer = nil
+            scheduler.cancel()
+            await store.reset()
+        }
+    }
+
+    // MARK: Triggers
+
+    public func appBecameActive() {
+        Task { await check(.foreground) }
+        #if os(macOS)
+        startTimer()
+        #endif
+    }
+
+    /// iOS: the app moved to the background; ask for a refresh while the feature is on.
+    public func appEnteredBackground() {
+        scheduleNextRefresh()
+    }
+
+    /// iOS `BGAppRefreshTask` body: requests the next refresh first, then checks. Returns `false`
+    /// when the task was cancelled (expired) before it finished.
+    public func performBackgroundRefresh() async -> Bool {
+        scheduleNextRefresh()
+        await check(.background)
+        return !Task.isCancelled
+    }
+
+    private func scheduleNextRefresh() {
+        if let date = UploadCheckPolicy.nextBackgroundRefresh(
+            enabled: settings().newUploadNotificationsEnabled, now: now())
+        {
+            scheduler.schedule(earliest: date)
+        } else {
+            scheduler.cancel()
+        }
+    }
+
+    #if os(macOS)
+    private func startTimer() {
+        guard timer == nil, settings().newUploadNotificationsEnabled else { return }
+        timer = Task { [weak self, sleep] in
+            while !Task.isCancelled {
+                do { try await sleep(UploadCheckPolicy.macTimerInterval) } catch { return }
+                await self?.check(.foreground)
+            }
+        }
+    }
+    #endif
+
+    // MARK: Check
+
+    /// Runs one check when the policy allows it. Returns how many notifications were posted.
+    @discardableResult
+    func check(_ trigger: UploadCheckPolicy.Trigger) async -> Int {
+        guard !inFlight else { return 0 }
+        inFlight = true
+        defer { inFlight = false }
+        let state = await store.current()
+        let context = UploadCheckPolicy.Context(
+            enabled: settings().newUploadNotificationsEnabled, authorized: await poster.isAuthorized(),
+            playbackYielding: playbackYielding(), lastCheck: state.lastCheck)
+        let decision = UploadCheckPolicy.decide(trigger: trigger, context: context, now: now())
+        guard decision == .run else {
+            uploadLog.debug("check skipped: \(String(describing: decision), privacy: .public)")
+            return 0
+        }
+
+        var sources = localSources
+        if let accountSource, await prepareAccount() { sources.append(accountSource) }
+        var feeds: [[Video]] = []
+        for source in sources {
+            guard !Task.isCancelled else { return 0 }
+            feeds.append(await source.latestUploads())
+        }
+        // A cancelled or switched-off check changes nothing; the next one sees the same videos.
+        guard !Task.isCancelled, settings().newUploadNotificationsEnabled else { return 0 }
+
+        let result = NewUploadDetector.evaluate(feeds: feeds, state: await store.current(), now: now())
+        await store.replace(with: result.state)
+        for video in result.toNotify {
+            await poster.post(video)
+        }
+        uploadLog.notice(
+            "checked \(feeds.map(\.count).reduce(0, +), privacy: .public) uploads from \(feeds.count, privacy: .public) sources, posted \(result.toNotify.count, privacy: .public)"
+        )
+        return result.toNotify.count
+    }
+}
+
+// MARK: - Background refresh scheduling
+
+struct NoUploadRefreshScheduler: UploadRefreshScheduling {
+    func schedule(earliest: Date) {}
+    func cancel() {}
+}
+
+extension NewUploadAlerts {
+    /// The `BGTaskSchedulerPermittedIdentifiers` entry in the iOS app's Info.plist.
+    nonisolated public static let refreshTaskIdentifier = "com.ibaranov.smarttube.app.newUploads"
+
+    static func systemScheduler() -> any UploadRefreshScheduling {
+        #if os(iOS)
+        BackgroundUploadRefreshScheduler()
+        #else
+        NoUploadRefreshScheduler()
+        #endif
+    }
+}
+#endif

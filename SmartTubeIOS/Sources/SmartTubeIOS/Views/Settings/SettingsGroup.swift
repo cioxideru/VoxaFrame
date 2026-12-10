@@ -191,6 +191,7 @@ extension SettingsView {
         case .thisDevice:
             generalSection
             downloadsSection
+            notificationsSection
             iCloudSection
         case .appearance:
             uiSection

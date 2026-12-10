@@ -58,10 +58,23 @@ struct AppEntry: App {
         }()
         let api = InnerTubeAPI(authToken: nil, poTokenProvider: poTokenProvider)
         OfflineCoordinator.shared.configure(api: api, settings: settingsStore)
+        let authService = AuthService()
+        #if !os(tvOS)
+        // Before launch finishes, so a tap that launched the app is delivered.
+        NotificationTapRouter.shared.install()
+        NewUploadAlerts.shared.configure(api: api, settings: settingsStore) {
+            // A background launch has no view to hand the token to the API: do it here.
+            await authService.refreshIfNeeded()
+            guard authService.isSignedIn, let token = authService.accessToken else { return false }
+            await api.setAuthToken(token)
+            await api.setSAPISID(authService.sapisid)
+            return true
+        }
+        #endif
         let homeViewModel = HomeViewModel(api: api)
         _homeViewModel = State(initialValue: homeViewModel)
         _api = State(initialValue: api)
-        _authService = State(initialValue: AuthService())
+        _authService = State(initialValue: authService)
         let browseViewModel = BrowseViewModel(api: api)
         _browseViewModel = State(initialValue: browseViewModel)
         _settingsStore = State(initialValue: settingsStore)
@@ -155,7 +168,11 @@ struct AppEntry: App {
                         homeViewModel.refreshIfStale()
                         if browseViewModel.currentSection.type != .home { browseViewModel.refreshIfStale() }
                         OfflineCoordinator.shared.appBecameActive(settingsStore.settings)
+                        NewUploadAlerts.shared.appBecameActive()
                     }
+                }
+                .task {
+                    for await url in NotificationTapRouter.shared.taps() { handleOpenURL(url) }
                 }
                 .onAppear {
                     signOutIfNeeded()
@@ -278,6 +295,7 @@ struct AppEntry: App {
                             consumeBotGuardProbeFromLaunchArgs()
                             authService.handleForeground()
                             OfflineCoordinator.shared.appBecameActive(settingsStore.settings)
+                            NewUploadAlerts.shared.appBecameActive()
                             homeViewModel.refreshIfStale()
                             if browseViewModel.currentSection.type != .home { browseViewModel.refreshIfStale() }
                             consumePendingRSSFeedURL()
@@ -289,12 +307,16 @@ struct AppEntry: App {
                             }
                             #endif
                         } else if phase == .background {
+                            NewUploadAlerts.shared.appEnteredBackground()
                             #if os(iOS)
                             if playerStateStore.presentation == .miniPlayer {
                                 playerStateStore.vm.handleBackground()
                             }
                             #endif
                         }
+                    }
+                    .task {
+                        for await url in NotificationTapRouter.shared.taps() { handleOpenURL(url) }
                     }
                     .onAppear {
                         signOutIfNeeded()

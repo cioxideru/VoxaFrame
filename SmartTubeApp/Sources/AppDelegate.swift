@@ -26,6 +26,15 @@ final class AppDelegate: NSObject, UIApplicationDelegate {
     }
 
     func application(
+        _ application: UIApplication,
+        didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil
+    ) -> Bool {
+        // New-upload notifications: the BGAppRefresh handler must be registered before launch finishes.
+        NewUploadAlerts.registerBackgroundRefresh()
+        return true
+    }
+
+    func application(
         _ application: UIApplication, handleEventsForBackgroundURLSession identifier: String,
         completionHandler: @escaping () -> Void
     ) {
