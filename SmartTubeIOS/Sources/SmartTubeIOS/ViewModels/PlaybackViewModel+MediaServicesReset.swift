@@ -176,16 +176,26 @@ extension PlaybackViewModel {
     /// Called by `retryLoad`: when the shown failure is a media services reset, Try Again rebuilds too.
     func prepareRetryAfterMediaServicesReset() {
         guard mediaServicesReset.needsRebuild || Self.isMediaServicesReset(error) || player.status == .failed
-        else { return }
+        else {
+            // An ordinary retry resumes from the stored watch state, not from an earlier recovery;
+            // the recovery's own reload runs right after the rebuild, while its replacement awaits readiness.
+            if mediaServicesReset.replacementAwaitingReady !== player { mediaServicesReset.resumePosition = nil }
+            return
+        }
         mediaServicesReset.unconfirmedRecoveries = 0
         rebuildPlayersAfterMediaServicesReset()
     }
 
     /// Called by `load(video:)`: a player that died while inactive is replaced before the new load.
+    /// A recovery position belongs to the reload that captured it: an explicit load drops it unless it
+    /// is this very reopen of the video whose player died.
     func rebuildDeferredPlayerBeforeLoad(of video: Video) {
-        guard mediaServicesReset.needsRebuild else { return }
-        rebuildPlayersAfterMediaServicesReset()
-        if mediaServicesReset.resumePosition?.videoID != video.id { mediaServicesReset.resumePosition = nil }
+        if mediaServicesReset.needsRebuild {
+            rebuildPlayersAfterMediaServicesReset()
+            if mediaServicesReset.resumePosition?.videoID != video.id { mediaServicesReset.resumePosition = nil }
+        } else {
+            mediaServicesReset.resumePosition = nil
+        }
     }
 
     /// Called when playback is requested again (play, resume, interruption end): a player that died
@@ -204,27 +214,38 @@ extension PlaybackViewModel {
         if voiceOver.state != .idle { voiceOver.replacePlayerAfterMediaServicesReset() }
         guard currentVideo != nil, isLoading || player.currentItem == nil, parkedVideoId == nil else { return }
         captureMediaServicesResumePosition()
-        loadTask?.cancel()
-        loadTask = nil
+        cancelItemPreparationAfterMediaServicesReset()
         exhaustiveRetryTask?.cancel()
         exhaustiveRetryTask = nil
         isLoading = false
         error = MediaServicesResetError()
     }
 
-    /// Keeps the pending position for the same video until a reload restores it: a reload that fails
-    /// before its seek has neither `currentTime` nor `savedPositionToRestore` to offer.
+    /// The position the user is at, by intent: an outstanding seek's target, else the playhead once it
+    /// moved, else the position the load is about to restore. With none of them (a reload that failed
+    /// before or during its restoring seek) the pending position of the same video is kept: it is only
+    /// dropped by a newer position, an explicit load or an ordinary retry.
     private func captureMediaServicesResumePosition() {
         guard let video = currentVideo else {
             mediaServicesReset.resumePosition = nil
             return
         }
-        let position = currentTime > 0 ? currentTime : (savedPositionToRestore ?? 0)
-        if position.isFinite, position > 0 {
-            mediaServicesReset.resumePosition = (video.id, position)
+        let seekTarget = pendingSeek.flatMap { $0.item != nil && $0.item === player.currentItem ? $0.target : nil }
+        let position = seekTarget ?? (currentTime > 0 ? currentTime : savedPositionToRestore)
+        if let position, position.isFinite {
+            mediaServicesReset.resumePosition = position > 0 ? (video.id, position) : nil
         } else if mediaServicesReset.resumePosition?.videoID != video.id {
             mediaServicesReset.resumePosition = nil
         }
+    }
+
+    /// The load and the item it is preparing (offline preparation awaits outside `loadTask`) would
+    /// otherwise install their item into the rebuilt player behind the recovery's own decision.
+    private func cancelItemPreparationAfterMediaServicesReset() {
+        loadTask?.cancel()
+        loadTask = nil
+        itemObserverTask?.cancel()
+        itemObserverTask = nil
     }
 
     static func hasMediaServicesResetFailure(_ player: AVPlayer) -> Bool {
@@ -233,15 +254,15 @@ extension PlaybackViewModel {
     }
 
     /// The reload's saved-position step resumes here instead of the stored watch state.
+    /// Kept after it is handed over: the restoring seek can still be interrupted by another reset.
     func takeMediaServicesResumePosition(for video: Video) -> TimeInterval? {
         guard let pending = mediaServicesReset.resumePosition, pending.videoID == video.id else { return nil }
-        mediaServicesReset.resumePosition = nil
         return pending.position
     }
 
     private func rebuildPlayersAfterMediaServicesReset() {
         captureMediaServicesResumePosition()
-        loadTask?.cancel()
+        cancelItemPreparationAfterMediaServicesReset()
         exhaustiveRetryTask?.cancel()
         exhaustiveRetryTask = nil
         cancelStallRecovery()

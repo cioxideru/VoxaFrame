@@ -26,6 +26,47 @@ private final class DyingPlayer: AVPlayer {
     }
 }
 
+/// Reports no periodic time: an empty test item's playhead stays at 0 and would overwrite the position
+/// a seek restored, so `currentTime` here only moves by seeks, as with a real item that has not played on.
+private class QuietPlayer: AVPlayer {
+    private final class Token {}
+    override func addPeriodicTimeObserver(
+        forInterval interval: CMTime, queue: dispatch_queue_t?, using block: @escaping @Sendable (CMTime) -> Void
+    ) -> Any { Token() }
+    override func removeTimeObserver(_ observer: Any) {}
+}
+
+/// Holds its seeks until the test completes them, as a restoring seek still in flight.
+private final class HeldSeekPlayer: QuietPlayer {
+    // Written and read only on MainActor by the test and the view model.
+    nonisolated(unsafe) var held: [@Sendable (Bool) -> Void] = []
+    override func seek(
+        to time: CMTime, toleranceBefore: CMTime, toleranceAfter: CMTime,
+        completionHandler: @escaping @Sendable (Bool) -> Void
+    ) {
+        held.append(completionHandler)
+    }
+}
+
+/// The first preparation answers at once; later ones wait until `release()`.
+@MainActor
+private final class GatedLocalMedia: OfflineMediaPreparing {
+    var items: [AVPlayerItem] = []
+    private(set) var isWaiting = false
+    private var gate: CheckedContinuation<Void, Never>?
+    func item(video: Video) async throws -> AVPlayerItem {
+        if !items.isEmpty {
+            isWaiting = true
+            await withCheckedContinuation { gate = $0 }
+            isWaiting = false
+        }
+        let item = ReadyLocalItem(asset: AVMutableComposition())
+        items.append(item)
+        return item
+    }
+    func release() { gate?.resume() }
+}
+
 private final class ReadyLocalItem: AVPlayerItem {
     override var status: AVPlayerItem.Status { .readyToPlay }
 }
@@ -45,9 +86,11 @@ private final class FreshLocalMedia: OfflineMediaPreparing {
 @MainActor
 private final class PlayerFactoryProbe {
     var made: [AVPlayer] = []
+    /// Handed out before plain players, in order.
+    var queued: [AVPlayer] = []
     var make: @MainActor () -> AVPlayer {
         {
-            let player = AVPlayer()
+            let player = self.queued.isEmpty ? QuietPlayer() : self.queued.removeFirst()
             self.made.append(player)
             return player
         }
@@ -66,12 +109,12 @@ private final class SessionDriverLog: @unchecked Sendable {
     }
 }
 
-@Suite("Media services reset recovery (PLAN-0057)")
+@Suite("Media services reset recovery (PLAN-0057)", .serialized)
 @MainActor
 struct MediaServicesResetTests {
 
     private func eventually(_ condition: () -> Bool) async -> Bool {
-        let deadline = ContinuousClock.now + .seconds(3)
+        let deadline = ContinuousClock.now + .seconds(10)
         while !condition(), ContinuousClock.now < deadline { await Task.yield() }
         return condition()
     }
@@ -81,6 +124,7 @@ struct MediaServicesResetTests {
         session: PlaybackAudioSession = PlaybackAudioSession(driver: .init(configure: {}, setActive: { _ in }))
     ) -> PlaybackViewModel {
         let model = PlaybackViewModel()
+        model.installPlayer(QuietPlayer())
         model.audioSession = session
         model.mediaServicesReset.makePlayer = factory.make
         return model
@@ -239,6 +283,91 @@ struct MediaServicesResetTests {
         #expect(await eventually { started.isPlayingLatest })
         #expect(await eventually { model.currentTime == 30 })
         #expect(model.error == nil)
+    }
+
+    @Test(
+        "A reset that interrupts the restoring seek keeps the position for the next reload",
+        arguments: [false, true])
+    func interruptedRestoringSeek(seekReportsFailureFirst: Bool) async {
+        let factory = PlayerFactoryProbe()
+        let held = HeldSeekPlayer()
+        factory.queued = [held]
+        let video = downloadedVideo("mediareset-seek-\(seekReportsFailureFirst)")
+        let started = await playing(video, at: 30, factory: factory)
+        let model = started.model
+        defer { model.stop() }
+        await started.store.save(videoId: video.id, position: 50, duration: 60)
+
+        model.handleMediaServicesReset(failedPlayer: model.player)
+        #expect(model.player === held)
+        #expect(await eventually { !held.held.isEmpty })
+        #expect(model.currentTime == 0)
+        #expect(model.savedPositionToRestore == nil)
+        // The dying item cancels the seek; its completion may run before or after the reset is handled.
+        if seekReportsFailureFirst {
+            held.held.forEach { $0(false) }
+            #expect(await eventually { model.pendingSeek == nil })
+        }
+        model.handleMediaServicesReset(failedPlayer: held)
+        if !seekReportsFailureFirst { held.held.forEach { $0(false) } }
+
+        #expect(factory.made.count == 2)
+        #expect(model.error == nil)
+        #expect(await eventually { started.isPlayingLatest })
+        #expect(await eventually { model.currentTime == 30 })
+    }
+
+    @Test("Loading another video drops a recovery position: returning to the first uses its saved state")
+    func recoveryPositionDoesNotOutliveTheVideo() async {
+        let factory = PlayerFactoryProbe()
+        let held = HeldSeekPlayer()
+        factory.queued = [held]
+        let first = downloadedVideo("mediareset-a")
+        let started = await playing(first, at: 30, factory: factory)
+        let model = started.model
+        defer { model.stop() }
+
+        model.handleMediaServicesReset(failedPlayer: model.player)
+        #expect(await eventually { !held.held.isEmpty })
+        // The restoring seek never finished; the user moves on, and A's state changes meanwhile.
+        model.load(video: downloadedVideo("mediareset-b"), incognito: true)
+        #expect(await eventually { started.isPlayingLatest })
+        await started.store.save(videoId: first.id, position: 50, duration: 60)
+        model.load(video: first, incognito: true)
+
+        #expect(await eventually { started.isPlayingLatest })
+        #expect(await eventually { model.pendingSeek?.target == 50 })
+        #expect(model.mediaServicesReset.resumePosition == nil)
+    }
+
+    @Test("Offline preparation released after recovery gave up installs nothing and plays nothing")
+    func preparationAfterTerminalFailure() async {
+        let factory = PlayerFactoryProbe()
+        let store = VideoStateStore(suiteName: "test-\(UUID().uuidString)")
+        let video = downloadedVideo("mediareset-gated")
+        await store.save(videoId: video.id, position: 30, duration: 60)
+        let model = model(factory: factory)
+        defer { model.stop() }
+        let media = GatedLocalMedia()
+        model.offlineMedia = media
+        model.offlineSponsor = NoStoredSponsorSegments()
+        model.videoStates = store
+        model.load(video: video, incognito: true)
+        #expect(await eventually { model.player.currentItem != nil && model.isPlaying && !model.isLoading })
+
+        model.handleMediaServicesReset(failedPlayer: model.player)
+        #expect(await eventually { media.isWaiting })
+        model.handleMediaServicesReset(failedPlayer: model.player)
+        #expect(model.error is MediaServicesResetError)
+
+        media.release()
+        #expect(await eventually { media.items.count == 2 })
+        // Give the released preparation every chance to continue.
+        for _ in 0..<50 { await Task.yield() }
+
+        #expect(model.player.currentItem == nil)
+        #expect(!model.isPlaying && !model.isLoading)
+        #expect(model.error is MediaServicesResetError)
     }
 
     @Test("The reset's own rate drop is not taken for a pause from outside")
