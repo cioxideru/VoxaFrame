@@ -198,7 +198,7 @@ public struct PlaylistView: View {
             feedWidth = $0
         }
         .accessibilityIdentifier("playlistView.feed")
-        .refreshable { vm.load(playlistId: playlistId, refresh: true) }
+        .refreshable { await vm.refresh(playlistId: playlistId) }
     }
 
     private var isQueue: Bool { playlistId == CurrentQueueStore.playlistID }

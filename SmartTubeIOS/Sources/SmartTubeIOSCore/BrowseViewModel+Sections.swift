@@ -92,13 +92,14 @@ extension BrowseViewModel {
         }
     }
 
-    func fetchHistorySection() async throws {
+    func fetchHistorySection(keepingLoadedPages: Bool) async throws {
         // #150: the app keeps its own on-device history; a guest sees only that. Signed in, the account history
         // leads and on-device entries it does not list yet are placed around it (`WatchHistoryMerge`, PLAN-0053).
         // The account fetch is best-effort: a failure shows the on-device history.
         // A load that kept the list (`loadContent(refresh: false)`, e.g. returning to the tab) refreshes its top
         // and keeps the pages already loaded below, so the scroll position and pagination survive.
-        let previous = videoGroups.first
+        // Pull to refresh (`keepingLoadedPages == false`) swaps in the fresh first page alone.
+        let previous = keepingLoadedPages ? videoGroups.first : nil
         let local = localHistory.entries
         var remote: VideoGroup?
         if hasAuthToken {

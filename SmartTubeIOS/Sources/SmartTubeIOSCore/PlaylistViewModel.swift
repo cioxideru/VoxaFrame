@@ -93,16 +93,20 @@ public final class PlaylistViewModel {
             if !refresh && self.playlistId == playlistId && !self.videos.isEmpty {
                 return
             }
-            if refresh || self.playlistId != playlistId {
+            // A refresh of the playlist on screen keeps its videos until the first page replaces them in one swap
+            // (a failed refresh leaves them); another playlist starts empty.
+            let keepsList = refresh && self.playlistId == playlistId && !self.videos.isEmpty
+            if !keepsList && (refresh || self.playlistId != playlistId) {
                 self.playlistId = playlistId
                 self.videos = []
                 self.nextPageToken = nil
             }
-            await self.fetch()
+            await self.fetch(replacingList: keepsList)
         }
     }
 
     /// Reloads and returns when the videos are in, e.g. for `.task` and `.refreshable`.
+    /// The videos on screen stay until the new ones replace them.
     public func refresh(playlistId: String) async {
         load(playlistId: playlistId, refresh: true)
         await fetchTask?.value
@@ -112,29 +116,35 @@ public final class PlaylistViewModel {
         guard let last = videos.last, last.id == lastVideo.id,
             nextPageToken != nil, !isLoading
         else { return }
-        fetchTask = Task { await fetch() }
+        fetchTask = Task { await fetch(replacingList: false) }
     }
 
-    private func fetch() async {
+    /// `replacingList`: loads the first page and swaps it in for the current videos instead of appending.
+    private func fetch(replacingList: Bool) async {
         isLoading = true
         defer { isLoading = false }
-        playlistLog.notice("fetchPlaylistVideos id=\(self.playlistId) page=\(self.nextPageToken ?? "first")")
+        let token = replacingList ? nil : nextPageToken
+        playlistLog.notice("fetchPlaylistVideos id=\(self.playlistId) page=\(token ?? "first")")
         do {
             let group = try await retryWithBackoff(label: "PlaylistVM") {
-                try await api.fetchPlaylistVideos(playlistId: self.playlistId, continuationToken: self.nextPageToken)
+                try await api.fetchPlaylistVideos(playlistId: self.playlistId, continuationToken: token)
             }
             if !Task.isCancelled {
                 // Tag each video with the playlistId and its position so the player
                 // can navigate next/prev in the correct order. The offset accounts for
                 // previously-loaded pages so indices are monotonically increasing.
-                let offset = videos.count
+                let offset = replacingList ? 0 : videos.count
                 let tagged = group.videos.enumerated().map { (idx, v) -> Video in
                     var copy = v
                     copy.playlistId = playlistId
                     copy.playlistIndex = offset + idx
                     return copy
                 }
-                videos.append(contentsOf: tagged)
+                if replacingList {
+                    videos = tagged
+                } else {
+                    videos.append(contentsOf: tagged)
+                }
                 nextPageToken = group.nextPageToken
                 playlistLog.notice("fetchPlaylistVideos → \(tagged.count) videos (total \(self.videos.count))")
             }

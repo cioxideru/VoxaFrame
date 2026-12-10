@@ -171,7 +171,14 @@ public final class BrowseViewModel {
     }
 
     public func refreshChannels() async {
-        loadContent(refresh: false, source: "refreshChannels")
+        await refresh()
+    }
+
+    /// Pull to refresh: reloads the current section while its list stays on screen and returns once the load
+    /// has finished, so the system spinner stays until then. The new list replaces the old one in one swap
+    /// (History drops the pages kept below as well); a failed load leaves the old list and sets `error`.
+    public func refresh() async {
+        loadContent(refresh: false, keepingLoadedPages: false, source: "pullToRefresh")
         await fetchTask?.value
     }
 
@@ -221,7 +228,12 @@ public final class BrowseViewModel {
 
     // MARK: - Loading
 
-    public func loadContent(for section: BrowseSection? = nil, refresh: Bool = false, source: String = "unknown") {
+    /// `refresh` empties the list before loading; otherwise it stays on screen until the new one arrives.
+    /// `keepingLoadedPages`: a History load that keeps the list keeps the pages already loaded below the new top.
+    public func loadContent(
+        for section: BrowseSection? = nil, refresh: Bool = false, keepingLoadedPages: Bool = true,
+        source: String = "unknown"
+    ) {
         error = nil
         nextPageFailed = false
         let target = section ?? currentSection
@@ -240,7 +252,7 @@ public final class BrowseViewModel {
         }
         fetchTask?.cancel()
         isLoading = true
-        fetchTask = Task { await fetchSection(target) }
+        fetchTask = Task { await fetchSection(target, keepingLoadedPages: keepingLoadedPages) }
     }
 
     public func loadMoreIfNeeded(lastVideo: Video) {
@@ -360,13 +372,13 @@ extension BrowseViewModel {
         ProcessInfo.processInfo.arguments.contains("--uitesting-extended-fetch-timeout") ? 60 : 20
     }
 
-    private func fetchSection(_ section: BrowseSection) async {
+    private func fetchSection(_ section: BrowseSection, keepingLoadedPages: Bool) async {
         guard !Task.isCancelled else { return }
         defer { if !Task.isCancelled { isLoading = false } }
         browseLog.notice("Fetching section: \(section.title) (\(String(describing: section.type)))")
         do {
             try await withThrowingTaskGroup(of: Void.self) { group in
-                group.addTask { try await self.fetchSectionBody(section) }
+                group.addTask { try await self.fetchSectionBody(section, keepingLoadedPages: keepingLoadedPages) }
                 group.addTask {
                     try await Task.sleep(for: .seconds(Self.fetchTimeoutSeconds))
                     throw BrowseError.timeout
@@ -398,7 +410,7 @@ extension BrowseViewModel {
         }
     }
 
-    private func fetchSectionBody(_ section: BrowseSection) async throws {
+    private func fetchSectionBody(_ section: BrowseSection, keepingLoadedPages: Bool) async throws {
         switch section.type {
 
         case .home, .recommended:
@@ -415,7 +427,7 @@ extension BrowseViewModel {
                 }
                 return
             }
-            try await fetchHistorySection()
+            try await fetchHistorySection(keepingLoadedPages: keepingLoadedPages)
 
         case .playlists:
             try await fetchPlaylistsSection()

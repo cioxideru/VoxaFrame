@@ -61,6 +61,7 @@ final class MockInnerTubeAPI: InnerTubeAPIProtocol {
     var searchHandler: (@MainActor (String, String?) async throws -> VideoGroup)?
     var suggestionsResult: [String] = []
     var playlistVideosResult: VideoGroup = VideoGroup(title: "Playlist", videos: [])
+    var playlistVideosHandler: (@MainActor (String?) async throws -> VideoGroup)?
     var errorToThrow: Error? = nil
 
     // MARK: - Protocol conformance
@@ -199,6 +200,7 @@ final class MockInnerTubeAPI: InnerTubeAPIProtocol {
     func fetchPlaylistVideos(playlistId: String, continuationToken: String?) async throws -> VideoGroup {
         calls.append(Call(method: "fetchPlaylistVideos", args: [playlistId, continuationToken ?? "nil"]))
         if let error = errorToThrow { throw error }
+        if let playlistVideosHandler { return try await playlistVideosHandler(continuationToken) }
         return playlistVideosResult
     }
 
