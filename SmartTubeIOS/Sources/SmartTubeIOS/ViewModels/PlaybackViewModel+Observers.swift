@@ -85,9 +85,12 @@ extension PlaybackViewModel {
             stallRecoveryTask != nil
         else { return }
         playerLog.notice("[rateObserver] paused outside our controls during stall recovery — cancelling it")
-        isPlaying = false
-        playbackDemand.pause()
-        cancelStallRecovery()
+        syncPauseFromOutside()
+    }
+
+    /// The player was paused without our transport: settle the pause as the in-app pause does.
+    func syncPauseFromOutside() {
+        settlePause()
         voiceOver.sync()
         #if canImport(UIKit)
         updateNowPlayingPlayback()
@@ -142,17 +145,14 @@ extension PlaybackViewModel {
         let nearEnd = self.duration > 0 && self.currentTime >= self.duration - 1.0
         let playerWentSilent =
             newRate == 0 && self.isPlaying && !self.isSwappingItem && !self.isHandlingAudioInterruption
-        if playerWentSilent, !Self.rateDropIsStall(timeControlStatus ?? player.timeControlStatus) {
+        // A player without an item was torn down by us (load, stop), not paused from outside.
+        if playerWentSilent, player.currentItem != nil,
+            !Self.rateDropIsStall(timeControlStatus ?? player.timeControlStatus)
+        {
             // A pause from outside our controls, in the last second too: keep it, don't seek back and restart.
             // A natural end lands here as well; the end notification still runs handlePlaybackEnd().
-            self.isPlaying = false
             playerLog.notice("[rateObserver] paused outside our controls — syncing isPlaying=false")
-            playbackDemand.pause()
-            cancelStallRecovery()
-            voiceOver.sync()
-            #if canImport(UIKit)
-            updateNowPlayingPlayback()
-            #endif
+            syncPauseFromOutside()
             return
         }
         if playerWentSilent, !nearEnd {

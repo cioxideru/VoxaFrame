@@ -43,6 +43,18 @@ private final class AudioSessionDriverProbe: @unchecked Sendable {
     }
 }
 
+/// Stands in for the background quality upgrade: unless cancelled, it restarts the paused item.
+@MainActor
+private func startPendingQualityUpgrade(on vm: PlaybackViewModel) -> AsyncStream<Void>.Continuation {
+    let (gate, release) = AsyncStream<Void>.makeStream()
+    vm.backgroundQualityUpgradeTask = Task { @MainActor [weak vm] in
+        for await _ in gate {}
+        guard !Task.isCancelled else { return }
+        vm?.resumePreparedItem()
+    }
+    return release
+}
+
 @Suite("Serialized playback audio session (PLAN-0011)")
 struct PlaybackAudioSessionTests {
     @Test @MainActor func shortsTranslationScopeSurvivesSettingsUpdates() {
@@ -174,7 +186,7 @@ struct PlaybackAudioSessionTests {
     }
 
     @Test("A pause from outside our controls stays paused; a play from outside syncs isPlaying")
-    @MainActor func externalPauseAndPlay() async {
+    @MainActor func externalPauseAndPlay() async throws {
         let vm = PlaybackViewModel(isShortsPlayer: true)
         vm.audioSession = PlaybackAudioSession(driver: AudioSessionDriverProbe().driver)
         vm.player.replaceCurrentItem(with: AVPlayerItem(asset: AVMutableComposition()))
@@ -182,12 +194,22 @@ struct PlaybackAudioSessionTests {
         #expect(await vm.activatePlaybackAudioSession())
         vm.isPlaying = true
 
+        let release = startPendingQualityUpgrade(on: vm)
+        let upgrade = try #require(vm.backgroundQualityUpgradeTask)
+
         // The Picture-in-Picture pause button pauses AVPlayer directly.
         vm.player.pause()
         vm.handlePlayerRateChange(0, timeControlStatus: .paused)
         #expect(!vm.isPlaying)
         #expect(vm.stallCount == 0)
         #expect(vm.stallRecoveryTask == nil)
+
+        // The quality upgrade is cancelled and cannot restart the paused player.
+        #expect(vm.backgroundQualityUpgradeTask == nil)
+        release.finish()
+        await upgrade.value
+        #expect(vm.player.rate == 0)
+        #expect(!vm.isPlaying)
 
         // Its play button starts AVPlayer directly too.
         vm.player.rate = 1
@@ -239,12 +261,17 @@ struct PlaybackAudioSessionTests {
         #expect(!vm.isPlaying)
         let recovery = try #require(vm.stallRecoveryTask)
         let recoveryGeneration = vm.stallRecoveryGeneration
+        let release = startPendingQualityUpgrade(on: vm)
+        let upgrade = try #require(vm.backgroundQualityUpgradeTask)
 
         // The Picture-in-Picture pause leaves the rate at 0; only the status changes.
         vm.player.pause()
         vm.handleTimeControlStatusChange(.paused)
         #expect(vm.stallRecoveryTask == nil)
         #expect(recovery.isCancelled)
+        #expect(vm.backgroundQualityUpgradeTask == nil)
+        release.finish()
+        await upgrade.value
 
         // The recovery's deadline passes, and a seek it already issued completes.
         await recovery.value

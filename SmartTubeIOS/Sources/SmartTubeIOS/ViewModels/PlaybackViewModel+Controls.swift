@@ -37,10 +37,8 @@ extension PlaybackViewModel {
             return
         }
         if isPlaying {
-            playbackDemand.pause()
-            cancelPendingAudioPlayback()
+            settlePause()
             player.pause()
-            isPlaying = false
         } else {
             requestAudioPlayback()
         }
@@ -48,6 +46,16 @@ extension PlaybackViewModel {
         #if canImport(UIKit)
         updateNowPlayingPlayback()
         #endif
+    }
+
+    /// Stops everything that could restart playback after a pause, whoever paused the player: our own
+    /// controls or ones outside the app (the Picture-in-Picture window).
+    func settlePause() {
+        playbackDemand.pause()
+        cancelPendingAudioPlayback()
+        cancelBackgroundQualityUpgrade()
+        cancelStallRecovery()
+        isPlaying = false
     }
 
     // MARK: - Scrubbing (slider drag)
