@@ -31,6 +31,8 @@ struct SmartTubeTVApp: App {
             return BotGuardClient()
         }()
         let api = InnerTubeAPI(authToken: nil, poTokenProvider: poTokenProvider)
+        // The one network path monitor; the API, the preload cache and the shells subscribe to it.
+        SystemNetworkPathMonitor.start()
         OfflineCoordinator.shared.configure(api: api, settings: settingsStore)
         let homeViewModel = HomeViewModel(api: api)
         _homeViewModel = State(initialValue: homeViewModel)

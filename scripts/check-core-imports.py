@@ -10,9 +10,6 @@ BASE_MODULES = {
 }
 # Existing adapters are migrated separately. These exceptions permit no new callers.
 LEGACY_IMPORTS = {
-    "InnerTubeAPI.swift": {"Network"},
-    # The one shared NWPathMonitor (PLAN-0057); it replaced VideoPreloadCache's own monitor.
-    "NetworkConnectivity.swift": {"Network"},
     "BotGuardClient.swift": {"JavaScriptCore"},
     "DownloadActivityAttributes.swift": {"ActivityKit"},
     "HomeWidgetSnapshot.swift": {"ImageIO", "UniformTypeIdentifiers"},
@@ -30,9 +27,10 @@ def violations(source: str, relative_path: str) -> list[str]:
 
 def self_check() -> None:
     assert violations("import Foundation\nimport Observation\nimport CryptoKit", "Model.swift") == []
-    assert violations("import Network", "InnerTubeAPI.swift") == []
+    assert violations("import JavaScriptCore", "BotGuardClient.swift") == []
+    assert violations("import Network", "InnerTubeAPI.swift") == ["Network"]
     assert violations("import Network", "NewAdapter.swift") == ["Network"]
-    assert violations("import SwiftUI", "InnerTubeAPI.swift") == ["SwiftUI"]
+    assert violations("import SwiftUI", "BotGuardClient.swift") == ["SwiftUI"]
     assert violations("#if os(iOS)\n@preconcurrency import AVFoundation\n#endif", "Model.swift") == ["AVFoundation"]
     assert violations("@_exported\nimport SwiftUI", "Model.swift") == ["SwiftUI"]
     assert violations("public import struct UIKit.UIColor", "Model.swift") == ["UIKit"]

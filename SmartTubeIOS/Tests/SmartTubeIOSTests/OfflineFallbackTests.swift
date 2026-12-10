@@ -88,12 +88,37 @@ struct SharedConnectivityTests {
         #expect(connectivity.listenerCount == 0)
     }
 
-    @Test func theSystemSourceReportsAPath() async {
-        // One shared monitor: a consumer gets the current path (or the first one) from the stream.
-        var iterator = NetworkConnectivity.shared.paths().makeAsyncIterator()
-        let first = await iterator.next()
-        #expect(first != nil)
-        #expect(NetworkConnectivity.shared.current != nil)
+    @Test func theHubReplaysTheLatestPathAndPassesEqualChangesOn() async {
+        let hub = NetworkConnectivity()
+        #expect(hub.current == nil)
+        hub.publish(ConnectivityPath(isSatisfied: true))
+        var iterator = hub.paths().makeAsyncIterator()
+        #expect(await iterator.next() == ConnectivityPath(isSatisfied: true))
+        // Wi-Fi to another Wi-Fi: an equal value is still a change.
+        hub.publish(ConnectivityPath(isSatisfied: true))
+        #expect(await iterator.next() == ConnectivityPath(isSatisfied: true))
+        #expect(hub.current == ConnectivityPath(isSatisfied: true))
+    }
+
+    @Test func innerTubeClearsVisitorDataWhenASatisfiedPathChangesFromTheSharedSource() async throws {
+        let connectivity = FakeConnectivity()
+        let api = InnerTubeAPI(activeChannel: ActiveChannel(), connectivity: connectivity)
+        #expect(connectivity.listenerCount == 1)
+        connectivity.send(ConnectivityPath(isSatisfied: true))
+        await api.updateVisitorData(from: ["responseContext": ["visitorData": "first"]])
+        // A first report only records the status; it never clears.
+        try await eventually { await api.lastPathSatisfiedForTesting == true }
+        #expect(await api.currentVisitorData() == "first")
+        // Same status, new path (a VPN coming up): cleared.
+        connectivity.send(ConnectivityPath(isSatisfied: true))
+        try await eventually { await api.currentVisitorData() == nil }
+        // Offline then back: not a satisfied-to-satisfied change, kept.
+        await api.updateVisitorData(from: ["responseContext": ["visitorData": "second"]])
+        connectivity.send(ConnectivityPath(isSatisfied: false))
+        try await eventually { await api.lastPathSatisfiedForTesting == false }
+        connectivity.send(ConnectivityPath(isSatisfied: true))
+        try await eventually { await api.lastPathSatisfiedForTesting == true }
+        #expect(await api.currentVisitorData() == "second")
     }
 
     private func eventually(_ condition: @Sendable () async -> Bool) async throws {

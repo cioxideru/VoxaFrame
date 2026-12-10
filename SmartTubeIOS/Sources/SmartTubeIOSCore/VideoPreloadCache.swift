@@ -148,7 +148,7 @@ public actor VideoPreloadCache {
     // MARK: - Network-aware throttling (Phase K)
 
     private var currentPath: ConnectivityPath?
-    nonisolated private let pathSubscription = PathSubscription()
+    nonisolated private let pathSubscription = ConnectivitySubscription()
 
     init(
         api: InnerTubeAPI = InnerTubeAPI(),
@@ -745,13 +745,4 @@ public struct CachedVideoData: Sendable {
         self.deArrowBranding = deArrowBranding
         self.staleFields = staleFields
     }
-}
-
-/// Holds the connectivity subscription of a cache; the nonisolated init cannot store into actor state, and
-/// releasing the cache releases this box, which ends the subscription.
-private final class PathSubscription: @unchecked Sendable {
-    private let lock = NSLock()
-    private var task: Task<Void, Never>?
-    func hold(_ task: Task<Void, Never>) { lock.withLock { self.task = task } }
-    deinit { task?.cancel() }
 }
