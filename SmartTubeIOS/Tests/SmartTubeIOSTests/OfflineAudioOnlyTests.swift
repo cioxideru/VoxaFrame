@@ -150,6 +150,20 @@ struct OfflineAudioOnlyTests {
         #expect(selection.video(in: upgraded.assets)?.id == "muxed")
     }
 
+    @Test func audioOnlyPickerTellsTwoOriginalEncodingsApart() {
+        let english = Locale(identifier: "en_US")
+        var low = OfflineTrack(id: "low", kind: .audio, label: "English · Original · AAC 48 kbps", language: "en")
+        low.isOriginalAudio = true
+        var high = OfflineTrack(id: "high", kind: .audio, label: "English · Original · AAC 128 kbps", language: "en")
+        high.isOriginalAudio = true
+        let options = OfflineDetailPresentation.savedAudioOptions([low, high], locale: english)
+        #expect(!options.contains { $0.id == nil })
+        #expect(options.first { $0.id == "low" }?.label == "English · AAC 48 kbps")
+        #expect(options.first { $0.id == "high" }?.label == "English · AAC 128 kbps")
+        let single = OfflineDetailPresentation.savedAudioOptions([low], locale: english)
+        #expect(single.map(\.label) == ["English"])
+    }
+
     // MARK: Store, validation and playback video
 
     @Test func storeKeepsAnAudioOnlyEntryAndAcceptsAVideoQualityLater() async throws {

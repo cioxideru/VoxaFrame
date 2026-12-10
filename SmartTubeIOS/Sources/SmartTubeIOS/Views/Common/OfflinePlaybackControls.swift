@@ -103,7 +103,7 @@ struct OfflinePlaybackControls<Content: View>: View {
                     Section {
                         Label {
                             Text(
-                                "Audio only · \(OfflineDetailPresentation.audioLabel(audioOnly.track))", bundle: .module
+                                "Audio only · \(audioOnlyLabel(audioOnly))", bundle: .module
                             )
                         } icon: {
                             Image(systemName: AppSymbol.audioOnly)
@@ -247,13 +247,20 @@ struct OfflinePlaybackControls<Content: View>: View {
                 set: { selection.audioID = $0 }
             )
         ) {
-            ForEach(OfflineDetailPresentation.sortedAudio(audio)) { track in
-                Text(OfflineDetailPresentation.audioLabel(track)).tag(Optional(track.id))
+            ForEach(OfflineDetailPresentation.savedAudioOptions(audio)) { option in
+                Text(option.label).tag(option.id)
             }
         } label: {
             Text("Audio", bundle: .module)
         }
         .accessibilityIdentifier(AccessibilityID.offlineAudioPicker)
+    }
+
+    /// The same distinct label the audio picker shows for this file.
+    private func audioOnlyLabel(_ asset: OfflineAsset) -> String {
+        let saved = entry.assets.filter { $0.track.kind == .audio }.map(\.track)
+        return OfflineDetailPresentation.savedAudioOptions(saved).first { $0.id == asset.id }?.label
+            ?? OfflineDetailPresentation.audioLabel(asset.track)
     }
 
     private func play(_ entry: OfflineEntry, asset: OfflineAsset) {

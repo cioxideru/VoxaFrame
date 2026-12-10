@@ -182,22 +182,7 @@ enum OfflineDetailPresentation {
     static func audioOptions(
         for video: OfflineTrack, saved: [OfflineTrack], locale: Locale = .current
     ) -> [AudioOption] {
-        let tracks = sortedAudio(saved, locale: locale)
-        let labels = tracks.map { track in
-            track.isOriginalAudio == false || track.language?.isEmpty != false
-                ? audioLabel(track, locale: locale) : languageName(track.language, locale: locale)
-        }
-        let detailed = zip(tracks, labels).map { track, label in
-            track.language?.isEmpty != false || labels.filter { $0 == label }.count > 1
-                ? [label, audioDetail(track)].compactMap { $0 }.joined(separator: " · ") : label
-        }
-        var occurrences: [String: Int] = [:]
-        var options = zip(tracks, detailed).map { track, label in
-            occurrences[label, default: 0] += 1
-            let unique =
-                detailed.filter { $0 == label }.count > 1 ? "\(label) · \(occurrences[label, default: 0])" : label
-            return AudioOption(id: track.id, label: unique)
-        }
+        var options = savedAudioOptions(saved, locale: locale)
         if video.hasAudio || video.kind == .hls {
             var label = String(localized: "Sound in video file", bundle: .module)
             if video.isOriginalAudio == true {
@@ -211,6 +196,27 @@ enum OfflineDetailPresentation {
             options.insert(AudioOption(id: nil, label: label), at: 0)
         }
         return options
+    }
+
+    /// One distinct label per saved audio file: the language, then codec and bitrate (or a number) where two
+    /// would read the same. Also the audio-only entry's picker, which has no sound in a video file.
+    static func savedAudioOptions(_ saved: [OfflineTrack], locale: Locale = .current) -> [AudioOption] {
+        let tracks = sortedAudio(saved, locale: locale)
+        let labels = tracks.map { track in
+            track.isOriginalAudio == false || track.language?.isEmpty != false
+                ? audioLabel(track, locale: locale) : languageName(track.language, locale: locale)
+        }
+        let detailed = zip(tracks, labels).map { track, label in
+            track.language?.isEmpty != false || labels.filter { $0 == label }.count > 1
+                ? [label, audioDetail(track)].compactMap { $0 }.joined(separator: " · ") : label
+        }
+        var occurrences: [String: Int] = [:]
+        return zip(tracks, detailed).map { track, label in
+            occurrences[label, default: 0] += 1
+            let unique =
+                detailed.filter { $0 == label }.count > 1 ? "\(label) · \(occurrences[label, default: 0])" : label
+            return AudioOption(id: track.id, label: unique)
+        }
     }
 
     static func audioDetail(_ track: OfflineTrack) -> String? {
