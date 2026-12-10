@@ -188,7 +188,8 @@ public struct SettingsView: View {
         return Section {
             Picker("Playback Speed", selection: $store.settings.playbackSpeed) {
                 ForEach(AppSettings.availableSpeeds, id: \.self) { s in
-                    Text(s == 1.0 ? "Normal" : "\(s, specifier: "%.2g")×").tag(s)
+                    // verbatim: a locale-formatted rate, the same key in every language
+                    (s == 1.0 ? Text("Normal", bundle: .module) : Text(verbatim: AppSettings.speedLabel(s))).tag(s)
                 }
             }
 

@@ -228,11 +228,14 @@ extension PlayerView {
             HStack {
                 Label("Playback Speed", systemImage: AppSymbol.speedometer)
                 Spacer()
-                Text(
-                    store.settings.playbackSpeed == 1.0
-                        ? "Normal"
-                        : "\(store.settings.playbackSpeed, specifier: "%.2g")×"
-                )
+                Group {
+                    if store.settings.playbackSpeed == 1.0 {
+                        Text("Normal", bundle: .module)
+                    } else {
+                        let speed = AppSettings.speedLabel(store.settings.playbackSpeed)
+                        Text(verbatim: speed)  // verbatim: a locale-formatted rate
+                    }
+                }
                 .foregroundStyle(.secondary)
             }
             .padding()

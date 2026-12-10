@@ -17,9 +17,7 @@ struct PlayerSpeedPicker: View {
     #endif
 
     /// "1×", "1.25×" in the user's number format; also the Shorts speed button's value.
-    static func label(for speed: Double) -> String {
-        "\(speed.formatted(.number.precision(.fractionLength(0...2))))×"
-    }
+    static func label(for speed: Double) -> String { AppSettings.speedLabel(speed) }
 
     private var speedKey: WritableKeyPath<AppSettings, Double> {
         vm.isShortsPlayer ? \.shortsPlaybackSpeed : \.playbackSpeed
