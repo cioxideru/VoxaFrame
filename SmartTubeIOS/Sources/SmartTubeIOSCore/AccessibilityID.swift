@@ -96,6 +96,12 @@ public enum AccessibilityID {
     public static var offlineShareSaveToDisk: String { "offline.share.saveToDisk" }
     public static func offlineQualityGroup(_ height: Int) -> String { "offline.quality.\(height)" }
     public static func offlineEntry(_ id: String) -> String { "offline.entry.\(id)" }
+    public static func offlinePlaylistGroup(_ id: String) -> String { "offline.playlistGroup.\(id)" }
+    public static func offlineDeletePlaylistGroup(_ id: String) -> String { "offline.deletePlaylistGroup.\(id)" }
+    public static var offlinePlaylistGroupList: String { "offline.playlistGroupList" }
+    public static var playlistDownload: String { "playlist.download" }
+    public static var playlistDownloadConfirm: String { "playlist.downloadConfirm" }
+    public static var playlistDownloadProgress: String { "playlist.downloadProgress" }
     public static func offlinePlay(_ id: String) -> String { "offline.play.\(id)" }
     public static func offlineJob(_ id: UUID) -> String { "offline.job.\(id)" }
     public static func offlineCancel(_ id: UUID) -> String { "offline.cancel.\(id)" }
@@ -178,6 +184,8 @@ public enum AccessibilityID {
     public static var settingsNotificationsSection: String { "settings.notifications" }
     public static var settingsNewUploadsToggle: String { "settings.newUploadsToggle" }
     public static var settingsNotificationsDenied: String { "settings.notifications.denied" }
+    public static var settingsAutoDownloadWatchLaterToggle: String { "settings.autoDownloadWatchLaterToggle" }
+    public static var settingsAutoDownloadWiFiOnlyToggle: String { "settings.autoDownloadWiFiOnlyToggle" }
     public static var settingsSeekBackRow: String { "settings.seekBackRow" }
     public static var settingsAccentColorPicker: String { "settings.accentColorPicker" }
     public static var settingsChangePINButton: String { "settings.changePINButton" }

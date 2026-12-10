@@ -20,6 +20,12 @@ public extension Notification.Name {
     /// so an open Watch Later list updates without a refresh (#157).
     /// userInfo keys: "videoId" (String), "added" (Bool)
     static let watchLaterDidChange = Notification.Name("com.smarttube.watchLaterDidChange")
+    /// Posted when a Watch Later list finished loading from YouTube (the Home tab or the playlist screen), so the
+    /// opt-in Watch Later auto-download can look for new videos. No userInfo.
+    static let watchLaterDidLoad = Notification.Name("com.smarttube.watchLaterDidLoad")
+    /// Posted by InnerTubeAPI when its sign-in token is set or cleared, so work that waits for authenticated requests
+    /// (the Watch Later auto-download) can retry. No userInfo.
+    static let innerTubeAuthDidChange = Notification.Name("com.smarttube.innerTubeAuthDidChange")
     /// Posted by AuthService when the user switches to another channel (Brand Account) of the
     /// signed-in account, so signed-in screens reload under the new identity.
     static let activeChannelDidChange = Notification.Name("com.smarttube.activeChannelDidChange")

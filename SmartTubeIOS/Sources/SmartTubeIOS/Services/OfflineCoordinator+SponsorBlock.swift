@@ -115,6 +115,7 @@ extension OfflineCoordinator {
     /// Makes no request while the automatic setting or SponsorBlock itself is off.
     public func appBecameActive(_ settings: AppSettings) {
         Task { await refreshSponsorSegmentsOnActivation(settings) }
+        WatchLaterAutoDownloader.shared.trigger()
     }
 
     func refreshSponsorSegmentsOnActivation(_ settings: AppSettings) async {

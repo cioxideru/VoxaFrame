@@ -16,6 +16,9 @@ final class OfflineFakeTransport: OfflineTransporting, @unchecked Sendable {
     private var returnedStarts = 0
     private let beforeStartReturns: @Sendable () async -> Void
     var startOrder: [UUID] { lock.withLock { started } }
+    private var wifiOnly: Set<UUID> = []
+    /// Attempts started with a Wi-Fi-only source.
+    var wifiOnlyStarts: Set<UUID> { lock.withLock { wifiOnly } }
     var startReturnCount: Int { lock.withLock { returnedStarts } }
     var cancelledAttempts: Set<UUID> { lock.withLock { cancelled } }
     var isYielding: Bool { lock.withLock { yielding } }
@@ -30,7 +33,10 @@ final class OfflineFakeTransport: OfflineTransporting, @unchecked Sendable {
     }
     @MainActor func start(_ source: OfflineSource, attempt: UUID) async throws {
         try Task.checkCancellation()
-        lock.withLock { started.append(attempt) }
+        lock.withLock {
+            started.append(attempt)
+            if source.wifiOnly { wifiOnly.insert(attempt) }
+        }
         await beforeStartReturns()
         lock.withLock { returnedStarts += 1 }
     }

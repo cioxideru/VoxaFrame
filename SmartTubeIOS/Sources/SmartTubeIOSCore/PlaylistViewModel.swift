@@ -124,6 +124,30 @@ public final class PlaylistViewModel {
         await fetchTask?.value
     }
 
+    /// Loads every remaining page, at most `maxPages` more, e.g. before downloading the whole playlist.
+    /// Returns false when a page failed (`error` says why), the caller was cancelled or another playlist was loaded.
+    /// Each page is a numbered request like a scroll page, and a request already in flight finishes first.
+    public func loadAllPages(playlistId: String, maxPages: Int = 200) async -> Bool {
+        error = nil
+        if self.playlistId != playlistId || videos.isEmpty { load(playlistId: playlistId) }
+        await fetchTask?.value
+        var pages = 0
+        while error == nil, self.playlistId == playlistId, nextPageToken != nil, pages < maxPages, !Task.isCancelled {
+            if activeGeneration != nil {
+                await fetchTask?.value
+                continue
+            }
+            let generation = beginRequest()
+            fetchTask = Task {
+                defer { endRequest(generation) }
+                await fetch(replacingList: false, generation: generation)
+            }
+            await fetchTask?.value
+            pages += 1
+        }
+        return error == nil && self.playlistId == playlistId && !Task.isCancelled
+    }
+
     /// Try Again after an error: clears it and reloads through the refresh path, which keeps the videos on screen
     /// (a plain `load` returns early while the list is not empty).
     public func retryAfterError(playlistId: String) {
@@ -185,6 +209,9 @@ public final class PlaylistViewModel {
                     videos.append(contentsOf: tagged)
                 }
                 nextPageToken = group.nextPageToken
+                if offset == 0, playlistId == WatchLaterAutoDownload.playlistID {
+                    NotificationCenter.default.post(name: .watchLaterDidLoad, object: nil)
+                }
                 playlistLog.notice("fetchPlaylistVideos → \(tagged.count) videos (total \(self.videos.count))")
             }
         } catch {

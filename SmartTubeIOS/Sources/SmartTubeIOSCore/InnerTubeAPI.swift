@@ -30,6 +30,8 @@ public actor InnerTubeAPI {
     /// The sign-in `authToken` belongs to: a token set after none (a sign-out sets nil) starts the next one, a
     /// refreshed token keeps it. A Shorts sequence continuation is bound to it (PLAN-0052).
     var signInSession = 0
+    /// The Google account ID read for `signInSession` (see `accountSubject()`).
+    var accountSubjectCache: (session: Int, subject: String)?
     /// SAPISID cookie value from YouTube.com web session (set via OAuthLogin/MergeSession).
     /// Used by postWebCreator to compute SAPISIDHASH for WEB_CREATOR requests on www.youtube.com.
     var sapisid: String?
@@ -325,6 +327,9 @@ public actor InnerTubeAPI {
 
     // MARK: - Auth
 
+    /// True while a sign-in token is set.
+    public var isSignedIn: Bool { authToken != nil }
+
     /// Once `setSession` has published the session, only the published token is accepted here (a no-op): any other
     /// value is a late update from an earlier session and is ignored, so it cannot bring back authenticated requests
     /// after a sign-out or another account's token (PLAN-0058). Token changes then go through `setSession`.
@@ -354,7 +359,9 @@ public actor InnerTubeAPI {
         let msg = token != nil ? "token(\(token!.prefix(8))…)" : "nil"
         tubeLog.notice("setAuthToken: \(msg, privacy: .public)")
         if authToken == nil, token != nil { signInSession += 1 }
+        let signedInChanged = (authToken == nil) != (token == nil)
         self.authToken = token
+        if signedInChanged { NotificationCenter.default.post(name: .innerTubeAuthDidChange, object: nil) }
     }
 
     private func applySAPISID(_ value: String?) {

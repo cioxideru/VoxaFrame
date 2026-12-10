@@ -340,6 +340,23 @@ extension SettingsView {
                 Text("Simultaneous downloads", bundle: .module)
             }
             .accessibilityIdentifier(AccessibilityID.settingsConcurrentDownloadsPicker)
+            Toggle(isOn: $store.settings.offlineAutoDownloadWatchLater) {
+                Text("Download New Watch Later Videos", bundle: .module)
+                Text(
+                    "Videos you add to Watch Later are saved with the default quality when the app opens. Videos already there stay as they are.",
+                    bundle: .module)
+            }
+            .accessibilityIdentifier(AccessibilityID.settingsAutoDownloadWatchLaterToggle)
+            .onChange(of: store.settings.offlineAutoDownloadWatchLater) { _, enabled in
+                WatchLaterAutoDownloader.shared.settingChanged(enabled: enabled)
+            }
+            if store.settings.offlineAutoDownloadWatchLater {
+                Toggle(isOn: $store.settings.offlineAutoDownloadWiFiOnly) {
+                    Text("Only on Wi-Fi", bundle: .module)
+                    Text("Waits while on mobile data or in Low Data Mode.", bundle: .module)
+                }
+                .accessibilityIdentifier(AccessibilityID.settingsAutoDownloadWiFiOnlyToggle)
+            }
         } header: {
             Text("Downloads", bundle: .module)
         } footer: {

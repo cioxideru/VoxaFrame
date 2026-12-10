@@ -61,6 +61,7 @@ final class MockInnerTubeAPI: InnerTubeAPIProtocol {
     var searchHandler: (@MainActor (String, String?) async throws -> VideoGroup)?
     var suggestionsResult: [String] = []
     var playlistVideosResult: VideoGroup = VideoGroup(title: "Playlist", videos: [])
+    /// When set, answers each `fetchPlaylistVideos` call by its continuation token instead of `playlistVideosResult`.
     var playlistVideosHandler: (@MainActor (String?) async throws -> VideoGroup)?
     var errorToThrow: Error? = nil
 
