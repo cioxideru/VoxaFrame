@@ -47,3 +47,40 @@ extension Video {
         return VideoThumbnailChain(primary: chain.first, fallbacks: Array(chain.dropFirst()))
     }
 }
+
+// MARK: - ThumbnailFallbackCursor
+//
+// How far a card has stepped down its thumbnail chain after failed loads. The position belongs to the chain it
+// was reached in: a new chain (another video, or a resize that changes the size) starts again at its primary,
+// so an index left over from a longer chain never points past a shorter one.
+
+public struct ThumbnailFallbackCursor: Equatable, Sendable {
+    private var chain: VideoThumbnailChain?
+    /// -1 = the primary; 0… = `chain.fallbacks`.
+    private var position = -1
+
+    public init() {}
+
+    public func index(in chain: VideoThumbnailChain) -> Int {
+        self.chain == chain ? position : -1
+    }
+
+    /// The URL to load now; `primaryOverride` (a DeArrow thumbnail) replaces the chain's primary.
+    public func url(in chain: VideoThumbnailChain, primaryOverride: URL? = nil) -> URL? {
+        let index = index(in: chain)
+        if index < 0 { return primaryOverride ?? chain.primary }
+        return index < chain.fallbacks.count ? chain.fallbacks[index] : nil
+    }
+
+    public func hasFallback(in chain: VideoThumbnailChain) -> Bool {
+        index(in: chain) + 1 < chain.fallbacks.count
+    }
+
+    /// The cursor after the current URL failed.
+    public func advanced(in chain: VideoThumbnailChain) -> ThumbnailFallbackCursor {
+        var next = ThumbnailFallbackCursor()
+        next.chain = chain
+        next.position = index(in: chain) + 1
+        return next
+    }
+}

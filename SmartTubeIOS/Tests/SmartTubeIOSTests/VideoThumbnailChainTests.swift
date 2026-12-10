@@ -58,4 +58,29 @@ struct VideoThumbnailChainTests {
         #expect(
             bare.thumbnailChain(pixelWidth: 200, highResolution: false).primary?.lastPathComponent == "sddefault.jpg")
     }
+
+    @Test("A resize that shortens the chain starts the new chain at its primary instead of past its end")
+    func cursorRestartsOnChainChange() {
+        let wide = video().thumbnailChain(pixelWidth: 800, highResolution: false)
+        var cursor = ThumbnailFallbackCursor()
+        for _ in 0..<3 { cursor = cursor.advanced(in: wide) }
+        #expect(cursor.url(in: wide)?.lastPathComponent == "mqdefault.jpg")
+        #expect(!cursor.hasFallback(in: wide))
+
+        let narrower = video().thumbnailChain(pixelWidth: 600, highResolution: false)
+        #expect(cursor.index(in: narrower) == -1)
+        #expect(cursor.url(in: narrower)?.lastPathComponent == "sddefault.jpg")
+        #expect(cursor.hasFallback(in: narrower))
+    }
+
+    @Test("Another video in the same card slot starts at its primary, a DeArrow thumbnail first")
+    func cursorRestartsForAnotherVideo() {
+        let first = video().thumbnailChain(pixelWidth: 800, highResolution: false)
+        let cursor = ThumbnailFallbackCursor().advanced(in: first)
+        let other = video(id: "xyz").thumbnailChain(pixelWidth: 800, highResolution: false)
+        let deArrow = URL(string: "https://i.ytimg.com/vi/xyz/42.jpg")!
+
+        #expect(cursor.url(in: other, primaryOverride: deArrow) == deArrow)
+        #expect(cursor.advanced(in: other).url(in: other)?.lastPathComponent == "sddefault.jpg")
+    }
 }

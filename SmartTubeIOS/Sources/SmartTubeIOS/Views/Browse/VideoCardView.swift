@@ -41,8 +41,8 @@ public struct VideoCardView: View {
     @State private var localProgress: Double?
     @State private var isVisibleForPrefetch = false
     @State private var menu = VideoCardMenuState()
-    /// Index into the thumbnail chain's fallbacks. -1 = its primary URL.
-    @State private var thumbnailFallbackIndex: Int = -1
+    /// Position in the thumbnail chain after failed loads; a new chain (another video, a resize) starts over.
+    @State private var thumbnailCursor = ThumbnailFallbackCursor()
     @Environment(\.displayScale) private var displayScale
     #if os(tvOS)
     @FocusState private var isFocused: Bool
@@ -408,25 +408,21 @@ extension VideoCardView {
         if video.thumbnailURL == nil, video.id == "WL" || video.id == "LL" {
             systemPlaylistThumbnail
         } else {
-            // -1 → deArrowThumbnailURL (community thumbnail), else the chain's primary; each failure then steps
-            // to the next fallback. `Video.thumbnailChain` sizes it to the card and keeps playlist placeholders
+            // First deArrowThumbnailURL (community thumbnail), else the chain's primary; each failure then steps
+            // to the next fallback (`ThumbnailFallbackCursor`). `Video.thumbnailChain` sizes it to the card and keeps playlist placeholders
             // and Shorts on their API thumbnail.
             let chain = video.thumbnailChain(
                 pixelWidth: Double(pixelWidth), highResolution: store.settings.highResThumbnails)
-            let fallbacks = chain.fallbacks
-            let url: URL? =
-                thumbnailFallbackIndex < 0
-                ? (deArrowThumbnailURL ?? chain.primary)
-                : (thumbnailFallbackIndex < fallbacks.count ? fallbacks[thumbnailFallbackIndex] : nil)
+            let cursor = thumbnailCursor
+            let url = cursor.url(in: chain, primaryOverride: deArrowThumbnailURL)
             AsyncImage(url: url) { phase in
                 switch phase {
                 case .success(let img):
                     img.resizable().scaledToFill()
                 case .failure:
-                    let nextIndex = thumbnailFallbackIndex + 1
-                    if nextIndex < fallbacks.count {
+                    if cursor.hasFallback(in: chain) {
                         placeholderThumbnail
-                            .onAppear { thumbnailFallbackIndex = nextIndex }
+                            .onAppear { thumbnailCursor = cursor.advanced(in: chain) }
                     } else {
                         missingCover
                     }
@@ -440,8 +436,6 @@ extension VideoCardView {
                 }
             }
             .task(id: video.id) {
-                // Reset so a reused card slot always tries the primary URL for the new video.
-                thumbnailFallbackIndex = -1
                 #if canImport(WebKit) && !os(iOS)
                 await BotGuardWebViewRunner.shared.prepare()
                 if !video.isShort {
