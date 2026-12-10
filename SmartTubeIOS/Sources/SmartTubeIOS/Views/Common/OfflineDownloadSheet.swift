@@ -8,6 +8,8 @@ struct OfflineDownloadSheet: View {
     @State private var videoID: String?
     @State private var audioID: String?
     @State private var translates = false
+    /// Saves one audio file (and the optional voice-over) with no picture.
+    @State private var audioOnly = false
     @State private var language = "ru"
     @State private var error: String?
     @State private var loading = true
@@ -18,7 +20,8 @@ struct OfflineDownloadSheet: View {
     private var videos: [OfflineTrack] { OfflineSelection.videos(in: catalog) }
     private var selectedVideo: OfflineTrack? { videos.first { $0.id == videoID } }
     private var audio: [OfflineTrack] {
-        selectedVideo.map { OfflineSelection.audio(for: $0, in: catalog) } ?? []
+        if audioOnly { return OfflineSelection.audioOnlyChoices(in: catalog) }
+        return selectedVideo.map { OfflineSelection.audio(for: $0, in: catalog) } ?? []
     }
     private var preferredLanguage: String? {
         OfflineSelection.defaultLanguage(preference: store.settings.preferredAudioLanguage)
@@ -27,7 +30,12 @@ struct OfflineDownloadSheet: View {
         OfflineSelection.preferredAudio(in: audio, language: preferredLanguage)?.id
     }
     private var tracks: [OfflineTrack]? {
-        guard let selectedVideo, let selectedAudio = audio.first(where: { $0.id == audioID }) else { return nil }
+        guard let selectedAudio = audio.first(where: { $0.id == audioID }) else { return nil }
+        if audioOnly {
+            return try? OfflineSelection.audioOnlyTracks(
+                audio: selectedAudio, translation: translates ? language : nil, catalog: catalog)
+        }
+        guard let selectedVideo else { return nil }
         return try? OfflineSelection.tracks(
             video: selectedVideo, audio: selectedAudio, translation: translates ? language : nil, catalog: catalog)
     }
@@ -83,9 +91,15 @@ struct OfflineDownloadSheet: View {
                     Text(verbatim: "YouTube")  // verbatim: provider brand
                 } footer: {
                     VStack(alignment: .leading, spacing: VFSpace.s4) {
-                        Text(
-                            "Downloads only the selected video and audio. You can add other tracks later in Library.",
-                            bundle: .module)
+                        if audioOnly {
+                            Text(
+                                "Saves the sound without the picture. You can add a video quality later in Library.",
+                                bundle: .module)
+                        } else {
+                            Text(
+                                "Downloads only the selected video and audio. You can add other tracks later in Library.",
+                                bundle: .module)
+                        }
                         #if !os(iOS)
                         // OfflineSourceResolver offers HLS packages on iPhone and iPad only.
                         Text(
@@ -145,6 +159,8 @@ struct OfflineDownloadSheet: View {
                 try Task.checkCancellation()
                 catalog = loaded
                 videoID = videos.first { $0.videoSize?.height == 720 && $0.codec == .h264 }?.id ?? videos.first?.id
+                // A video without a saveable picture can still be kept as sound.
+                if videos.isEmpty { audioOnly = true }
                 audioID = preferredAudioID
                 if let preferredLanguage, YandexVOTClient.targetLanguages.contains(preferredLanguage) {
                     language = preferredLanguage
@@ -152,7 +168,9 @@ struct OfflineDownloadSheet: View {
                 } else {
                     translates = false
                 }
-                error = videos.isEmpty ? OfflineLibraryError.unavailable.localizedDescription : nil
+                error =
+                    videos.isEmpty && OfflineSelection.audioOnlyChoices(in: catalog).isEmpty
+                    ? OfflineLibraryError.unavailable.localizedDescription : nil
             } catch {
                 if Task.isCancelled { return }
                 self.error = error.localizedDescription
@@ -160,6 +178,9 @@ struct OfflineDownloadSheet: View {
             loading = false
         }
         .onChange(of: videoID) { _, _ in
+            if !audio.contains(where: { $0.id == audioID }) { audioID = preferredAudioID }
+        }
+        .onChange(of: audioOnly) { _, _ in
             if !audio.contains(where: { $0.id == audioID }) { audioID = preferredAudioID }
         }
     }
@@ -204,15 +225,28 @@ struct OfflineDownloadSheet: View {
 
     private var mediaSelections: some View {
         Group {
-            Picker(selection: $videoID) {
-                ForEach(videos) { track in
-                    Text(track.videoChoiceLabel + (track.kind == .hls ? " · HLS" : " · MP4"))
-                        .tag(Optional(track.id))
+            if !OfflineSelection.audioOnlyChoices(in: catalog).isEmpty {
+                Toggle(isOn: $audioOnly) {
+                    Label {
+                        Text("Audio only", bundle: .module)
+                    } icon: {
+                        Image(systemName: AppSymbol.audioOnly)
+                    }
                 }
-            } label: {
-                Text("Video stream", bundle: .module)
+                .disabled(videos.isEmpty)
+                .accessibilityIdentifier(AccessibilityID.offlineSelectionAudioOnly)
             }
-            .accessibilityIdentifier(AccessibilityID.offlineSelectionVideo)
+            if !audioOnly {
+                Picker(selection: $videoID) {
+                    ForEach(videos) { track in
+                        Text(track.videoChoiceLabel + (track.kind == .hls ? " · HLS" : " · MP4"))
+                            .tag(Optional(track.id))
+                    }
+                } label: {
+                    Text("Video stream", bundle: .module)
+                }
+                .accessibilityIdentifier(AccessibilityID.offlineSelectionVideo)
+            }
             Picker(selection: $audioID) {
                 ForEach(audio) { track in
                     Text(track.audioLabel ?? track.label).tag(Optional(track.id))
@@ -222,7 +256,7 @@ struct OfflineDownloadSheet: View {
             }
             .accessibilityIdentifier(AccessibilityID.offlineSelectionAudio)
             .accessibilityValue(audio.first { $0.id == audioID }.map { $0.audioLabel ?? $0.label } ?? "")
-            if audio.isEmpty {
+            if audio.isEmpty && !audioOnly {
                 Text("No compatible audio track is available for this video stream.", bundle: .module)
             }
         }

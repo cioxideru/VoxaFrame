@@ -59,6 +59,7 @@ public enum AccessibilityID {
     public static var offlineSelectionTranslate: String { "offline.selection.translate" }
     public static var offlineSelectionLanguage: String { "offline.selection.language" }
     public static var offlineSelectionDownload: String { "offline.selection.download" }
+    public static var offlineSelectionAudioOnly: String { "offline.selection.audioOnly" }
     public static func offlineDeleteEntry(_ id: String) -> String { "offline.deleteEntry.\(id)" }
     public static func offlineDeleteJob(_ id: UUID) -> String { "offline.deleteJob.\(id)" }
     public static var offlineWatch: String { "offline.watch" }
@@ -75,6 +76,7 @@ public enum AccessibilityID {
     public static func offlineTrackBadge(_ video: String, _ track: String) -> String {
         "offline.track.\(video).\(track)"
     }
+    public static func offlineAudioOnlyBadge(_ video: String) -> String { "offline.audioOnly.\(video)" }
     public static var offlineLibraryList: String { "offline.libraryList" }
     public static var offlineJobsList: String { "offline.jobsList" }
     public static var offlineDetailList: String { "offline.detailList" }

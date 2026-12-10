@@ -448,12 +448,29 @@ extension OfflineCoordinator {
         guard videoAsset.track.kind != .hls || audio == nil else { throw OfflineLibraryError.unavailable }
         var video = entry.video
         video.localFileURL = try await store.fileURL(videoAsset)
+        video.localFileIsAudioOnly = false
         video.localAudioFileURL = nil
         video.localTranslationFileURL = nil
         if let audio { video.localAudioFileURL = try await store.fileURL(audio) }
         if let translation { video.localTranslationFileURL = try await store.fileURL(translation) }
         video.localTranslationLanguage = translation?.track.language
         guard videoAsset.track.hasAudio || audio != nil else { throw OfflineLibraryError.missingAudio }
+        return video
+    }
+    /// A saved audio file alone, with the optional saved voice-over; no picture.
+    func playbackVideo(
+        entry: OfflineEntry, audioOnly audio: OfflineAsset, translation: OfflineAsset?
+    ) async throws -> Video {
+        guard audio.track.kind == .audio, translation.map({ $0.track.kind == .translation }) ?? true else {
+            throw OfflineLibraryError.unavailable
+        }
+        var video = entry.video
+        video.localFileURL = try await store.fileURL(audio)
+        video.localFileIsAudioOnly = true
+        video.localAudioFileURL = nil
+        video.localTranslationFileURL = nil
+        if let translation { video.localTranslationFileURL = try await store.fileURL(translation) }
+        video.localTranslationLanguage = translation?.track.language
         return video
     }
 

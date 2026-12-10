@@ -590,13 +590,14 @@ extension PlayerView {
 
     // MARK: - Audio-only thumbnail overlay
 
-    /// Shown in place of the video layer when `vm.isAudioOnlyMode == true`.
+    /// Shown in place of the video layer when `vm.showsAudioArtwork` (audio-only mode or a saved audio-only entry).
     /// The AVPlayerLayer is kept in the hierarchy (for PiP continuity) but covered by this view.
     @ViewBuilder
     var audioOnlyThumbnailOverlay: some View {
         ZStack {
             Color.black.ignoresSafeArea()
-            if let thumb = vm.playerInfo?.video.thumbnailURL {
+            // A saved entry plays without `playerInfo`; its library metadata keeps the thumbnail.
+            if let thumb = vm.playerInfo?.video.thumbnailURL ?? vm.currentVideo?.thumbnailURL {
                 AsyncImage(url: thumb) { phase in
                     switch phase {
                     case .success(let image):

@@ -62,6 +62,8 @@ struct OfflineEntryLabel: View {
     let status: OfflinePresentation.EntryStatus
     let tracks: [OfflinePresentation.TrackBadge]
     var progress: Double?
+    /// "Audio only · 8 MB" for an entry saved without a picture.
+    var audioOnlyText: String?
     @Environment(\.dynamicTypeSize) private var typeSize
 
     /// The row's VoiceOver value: the cover with its progress bar is hidden, so the row reads the watched share.
@@ -93,6 +95,16 @@ struct OfflineEntryLabel: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
             status.label
+            if let audioOnlyText {
+                Label {
+                    Text(audioOnlyText)
+                } icon: {
+                    Image(systemName: AppSymbol.audioOnly)
+                }
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .accessibilityIdentifier(AccessibilityID.offlineAudioOnlyBadge(entry.id))
+            }
             OfflineBadgeLayout {
                 ForEach(tracks) { item in
                     OfflineTrackBadge(item: item)

@@ -195,7 +195,9 @@ extension PlaybackViewModel {
         var info: [String: Any] = [
             MPMediaItemPropertyTitle: video.title,
             MPMediaItemPropertyArtist: video.channelTitle,
-            MPNowPlayingInfoPropertyMediaType: NSNumber(value: MPNowPlayingInfoMediaType.video.rawValue),
+            // A saved audio-only entry has no picture; the lock screen presents it as audio.
+            MPNowPlayingInfoPropertyMediaType: NSNumber(
+                value: (video.isLocalAudioOnly ? MPNowPlayingInfoMediaType.audio : .video).rawValue),
             MPNowPlayingInfoPropertyIsLiveStream: NSNumber(value: video.isLive),
             MPNowPlayingInfoPropertyElapsedPlaybackTime: NSNumber(value: currentTime),
             MPNowPlayingInfoPropertyPlaybackRate: NSNumber(value: isPlaying ? Double(player.rate) : 0.0),

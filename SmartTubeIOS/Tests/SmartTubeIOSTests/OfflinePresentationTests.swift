@@ -248,8 +248,11 @@ struct OfflinePresentationTests {
         #expect(OfflinePresentation.isPlayable(entry("a", [package])))
         #expect(OfflinePresentation.isPlayable(entry("a", [picture, sound])))
         #expect(!OfflinePresentation.isPlayable(entry("a", [picture])))
-        #expect(!OfflinePresentation.isPlayable(entry("a", [sound, .translation("ru")])))
-        #expect(OfflinePresentation.entryStatus(entry("a", [sound]), jobs: []) == .notReady)
+        // Saved audio without a picture plays as an audio-only entry (PLAN-0058); a voice-over alone does not.
+        #expect(OfflinePresentation.isPlayable(entry("a", [sound, .translation("ru")])))
+        #expect(OfflinePresentation.entryStatus(entry("a", [sound]), jobs: []) == .ready)
+        #expect(!OfflinePresentation.isPlayable(entry("a", [.translation("ru")])))
+        #expect(OfflinePresentation.entryStatus(entry("a", [.translation("ru")]), jobs: []) == .notReady)
     }
 
     @Test func partsListEachSavedKindOnceInDisplayOrder() {

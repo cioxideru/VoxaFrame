@@ -127,7 +127,7 @@ extension PlayerView {
                 .accessibilityHidden(true)
                 // Audio-only mode: overlay the thumbnail over the (hidden) player layer.
                 // The AVPlayerLayer stays in the hierarchy so PiP attachment is undisturbed.
-                if vm.isAudioOnlyMode {
+                if vm.showsAudioArtwork {
                     audioOnlyThumbnailOverlay
                 }
                 #elseif os(tvOS)
@@ -137,14 +137,14 @@ extension PlayerView {
                 PlayerAVLayerView(player: vm.player, videoGravity: store.settings.videoGravityMode.avGravity)
                     .ignoresSafeArea()
                     .accessibilityHidden(true)
-                if vm.isAudioOnlyMode {
+                if vm.showsAudioArtwork {
                     audioOnlyThumbnailOverlay
                 }
                 #elseif os(macOS)
                 PlayerNSLayerView(player: vm.player, videoGravity: store.settings.videoGravityMode.avGravity)
                     .ignoresSafeArea()
                     .accessibilityHidden(true)
-                if vm.isAudioOnlyMode {
+                if vm.showsAudioArtwork {
                     audioOnlyThumbnailOverlay
                 }
                 #else

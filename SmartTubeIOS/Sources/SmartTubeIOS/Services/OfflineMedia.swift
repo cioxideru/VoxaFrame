@@ -41,8 +41,11 @@ enum OfflineMedia {
     @MainActor static func item(video: Video) async throws -> AVPlayerItem {
         guard let url = video.localFileURL, validLocalURL(url) else { throw OfflineLibraryError.invalidFile }
         let asset = AVURLAsset(url: url)
-        if url.pathExtension == "movpkg" {
-            guard video.localAudioFileURL == nil else { throw OfflineLibraryError.unavailable }
+        switch try OfflineLocalSource.decide(
+            isPackage: url.pathExtension == "movpkg", hasSeparateAudio: video.localAudioFileURL != nil,
+            isAudioOnly: video.localFileIsAudioOnly)
+        {
+        case .package:
             try validateOfflineCache(asset)
             // Choose cached audio explicitly; the online master may default to an unsaved language.
             let group = try await asset.loadMediaSelectionGroup(for: .audible)
@@ -54,15 +57,23 @@ enum OfflineMedia {
                 item.select(option, in: group)
             }
             return item
-        }
-        guard let audioURL = video.localAudioFileURL else {
+        case .audioOnly:
+            guard try await !asset.loadTracks(withMediaType: .audio).isEmpty else {
+                throw OfflineLibraryError.missingAudio
+            }
+            return AVPlayerItem(asset: asset)
+        case .file:
             guard try await !asset.loadTracks(withMediaType: .video).isEmpty else {
                 throw OfflineLibraryError.invalidFile
             }
             return AVPlayerItem(asset: asset)
+        case .composed:
+            guard let audioURL = video.localAudioFileURL, validLocalURL(audioURL) else {
+                throw OfflineLibraryError.invalidFile
+            }
+            return AVPlayerItem(
+                asset: try await composition(video: asset, sound: [AVURLAsset(url: audioURL)]).composition)
         }
-        guard validLocalURL(audioURL) else { throw OfflineLibraryError.invalidFile }
-        return AVPlayerItem(asset: try await composition(video: asset, sound: [AVURLAsset(url: audioURL)]).composition)
     }
 
     /// Picture from `video` and the first audio track of each `sound` asset on one timeline, each cut to the

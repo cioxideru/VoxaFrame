@@ -210,6 +210,8 @@ public final class PlaybackViewModel {
     /// When `true`, the player loads only the audio-only adaptive stream and displays
     /// the video thumbnail in place of the player layer. Updated from `AppSettings.audioOnlyMode`.
     public var isAudioOnlyMode: Bool = false
+    /// The thumbnail covers the picture: audio-only mode, or a saved audio-only entry, which has no picture at all.
+    public var showsAudioArtwork: Bool { isAudioOnlyMode || currentVideo?.isLocalAudioOnly == true }
     /// `true` when an actual audio-only AVPlayerItem (not HLS) is the current item.
     /// Used by `toggleAudioOnlyLive` to decide whether to reload HLS on turn-off.
     var audioOnlyItemActive: Bool = false

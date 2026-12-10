@@ -41,6 +41,13 @@ enum OfflineDetailPresentation {
             return audio.first { $0.id == audioID } ?? (video.track.hasAudio ? nil : audio.first)
         }
 
+        /// The audio file to play alone when the entry has no saved picture.
+        func audioOnly(in assets: [OfflineAsset]) -> OfflineAsset? {
+            guard !assets.contains(where: { [.video, .hls].contains($0.track.kind) }) else { return nil }
+            let audio = assets.filter { $0.track.kind == .audio }
+            return audio.first { $0.id == audioID } ?? audio.first
+        }
+
         func translation(in assets: [OfflineAsset]) -> OfflineAsset? {
             assets.first { $0.track.kind == .translation && $0.id == translationID }
         }

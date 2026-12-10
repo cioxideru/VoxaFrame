@@ -51,12 +51,17 @@ public struct Video: Identifiable, Hashable, Codable, Sendable {
     public var localAudioFileURL: URL?
     public var localTranslationFileURL: URL?
     public var localTranslationLanguage: String?
+    /// `localFileURL` is a saved audio file with no picture (an audio-only offline entry).
+    public var localFileIsAudioOnly = false
     /// `true` when this video refers to a local downloaded file rather than a remote stream.
     public var isDownloaded: Bool { localFileURL != nil }
     public func hasSamePlaybackSource(as other: Video) -> Bool {
         id == other.id && localFileURL == other.localFileURL && localAudioFileURL == other.localAudioFileURL
             && localTranslationFileURL == other.localTranslationFileURL
+            && localFileIsAudioOnly == other.localFileIsAudioOnly
     }
+    /// Playing a saved audio-only entry: the player shows the artwork instead of a picture.
+    public var isLocalAudioOnly: Bool { localFileURL != nil && localFileIsAudioOnly }
 
     private enum CodingKeys: String, CodingKey {
         case id, title, channelTitle, channelId, description, thumbnailURL, duration
