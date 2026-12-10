@@ -230,6 +230,11 @@ public struct AppSettings: Codable {
     public static let defaultConcurrentDownloads = 2
     public static let availableConcurrentDownloadCounts = 1...4
 
+    // MARK: Notifications
+    /// Opt-in local notifications for new uploads from followed channels, YouTube RSS feeds and,
+    /// when signed in, the account's subscriptions. Not offered on tvOS.
+    public var newUploadNotificationsEnabled: Bool
+
     public static func clampedConcurrentDownloads(_ value: Int) -> Int {
         min(max(value, availableConcurrentDownloadCounts.lowerBound), availableConcurrentDownloadCounts.upperBound)
     }
@@ -375,6 +380,7 @@ public struct AppSettings: Codable {
         preferH264 = false
         iCloudSyncEnabled = false
         maximumConcurrentDownloads = Self.defaultConcurrentDownloads
+        newUploadNotificationsEnabled = false
         settingsVersion = 1
     }
 }
@@ -460,6 +466,7 @@ extension AppSettings {
         case preferH264
         case iCloudSyncEnabled
         case maximumConcurrentDownloads
+        case newUploadNotificationsEnabled
     }
 
     public init(from decoder: Decoder) throws {
@@ -537,6 +544,8 @@ extension AppSettings {
         iCloudSyncEnabled = c.safeDecode(Bool.self, forKey: .iCloudSyncEnabled, default: d.iCloudSyncEnabled)
         maximumConcurrentDownloads = Self.clampedConcurrentDownloads(
             c.safeDecode(Int.self, forKey: .maximumConcurrentDownloads, default: d.maximumConcurrentDownloads))
+        newUploadNotificationsEnabled = c.safeDecode(
+            Bool.self, forKey: .newUploadNotificationsEnabled, default: d.newUploadNotificationsEnabled)
         decodeShortsTranslation(from: c)
     }
 

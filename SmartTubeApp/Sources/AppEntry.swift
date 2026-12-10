@@ -62,11 +62,28 @@ struct AppEntry: App {
         // The one network path monitor; the API, the preload cache and the shells subscribe to it.
         SystemNetworkPathMonitor.start()
         OfflineCoordinator.shared.configure(api: api, settings: settingsStore)
+        let authService = AuthService()
+        // One publisher for the whole app: views and the background alert check hand the session over through it.
+        let authSessionPublisher = AuthSessionPublisher(api: api)
+        #if !os(tvOS)
+        // Before launch finishes, so a tap that launched the app is delivered.
+        NotificationTapRouter.shared.install()
+        NewUploadAlerts.shared.configure(api: api, settings: settingsStore) {
+            // A background launch has no view to hand the token to the API: do it here.
+            await authService.refreshIfNeeded()
+            guard authService.isSignedIn, let token = authService.accessToken else { return nil }
+            // Through the publisher: the API takes the token and SAPISID only as one versioned pair (PLAN-0058).
+            await authSessionPublisher.publish(
+                token: token, sapisid: authService.sapisid, sessionID: authService.sessionGeneration
+            ).value
+            return NewUploadAlerts.accountIdentity(gaiaId: authService.gaiaId, pageId: authService.activePageId)
+        }
+        #endif
         let homeViewModel = HomeViewModel(api: api)
         _homeViewModel = State(initialValue: homeViewModel)
         _api = State(initialValue: api)
-        _authSessionPublisher = State(initialValue: AuthSessionPublisher(api: api))
-        _authService = State(initialValue: AuthService())
+        _authSessionPublisher = State(initialValue: authSessionPublisher)
+        _authService = State(initialValue: authService)
         let browseViewModel = BrowseViewModel(api: api)
         _browseViewModel = State(initialValue: browseViewModel)
         _settingsStore = State(initialValue: settingsStore)
@@ -183,7 +200,11 @@ struct AppEntry: App {
                         homeViewModel.refreshIfStale()
                         if browseViewModel.currentSection.type != .home { browseViewModel.refreshIfStale() }
                         OfflineCoordinator.shared.appBecameActive(settingsStore.settings)
+                        NewUploadAlerts.shared.appBecameActive()
                     }
+                }
+                .task {
+                    for await url in NotificationTapRouter.shared.taps() { handleOpenURL(url) }
                 }
                 .onAppear {
                     signOutIfNeeded()
@@ -314,6 +335,7 @@ struct AppEntry: App {
                             consumeBotGuardProbeFromLaunchArgs()
                             authService.handleForeground()
                             OfflineCoordinator.shared.appBecameActive(settingsStore.settings)
+                            NewUploadAlerts.shared.appBecameActive()
                             homeViewModel.refreshIfStale()
                             if browseViewModel.currentSection.type != .home { browseViewModel.refreshIfStale() }
                             consumePendingRSSFeedURL()
@@ -325,12 +347,16 @@ struct AppEntry: App {
                             }
                             #endif
                         } else if phase == .background {
+                            NewUploadAlerts.shared.appEnteredBackground()
                             #if os(iOS)
                             if playerStateStore.presentation == .miniPlayer {
                                 playerStateStore.vm.handleBackground()
                             }
                             #endif
                         }
+                    }
+                    .task {
+                        for await url in NotificationTapRouter.shared.taps() { handleOpenURL(url) }
                     }
                     .onAppear {
                         signOutIfNeeded()

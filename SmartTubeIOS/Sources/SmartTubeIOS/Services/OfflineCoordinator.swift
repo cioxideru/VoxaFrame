@@ -16,7 +16,7 @@ protocol OfflineNotifying: Sendable {
 struct OfflineNotifications: OfflineNotifying {
     func requestPermission() async {
         #if !os(tvOS)
-        _ = try? await UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound])
+        _ = await LocalNotificationPermission.request()
         #endif
     }
     func completed(id: UUID, title: String) async {

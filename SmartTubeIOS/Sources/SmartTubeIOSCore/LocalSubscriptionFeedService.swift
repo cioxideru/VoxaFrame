@@ -160,17 +160,30 @@ public struct LocalSubscriptionFeedService: Sendable {
 
     // MARK: - RSS fetch
 
+    /// Loads one feed URL; `nil` on any failure or a non-2xx status.
+    public typealias RSSLoader = @Sendable (URL) async -> Data?
+
+    public static func sessionLoader(_ session: URLSession) -> RSSLoader {
+        { url in
+            guard let (data, response) = try? await session.data(from: url),
+                let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode)
+            else { return nil }
+            return data
+        }
+    }
+
     private static func fetchViaRSS(channel: LocalChannel, session: URLSession) async -> RSSParseResult? {
+        await fetchChannelRSS(channelId: channel.id, load: sessionLoader(session))
+    }
+
+    /// A channel's uploads feed with Shorts marked from its Shorts playlist feed (best effort).
+    /// `nil` when neither the primary nor the fallback uploads feed loads.
+    public static func fetchChannelRSS(channelId: String, load: RSSLoader) async -> RSSParseResult? {
         // Fetch uploads and Shorts playlist feeds concurrently.
         // Shorts RSS is best-effort: if unavailable the enrichment step is skipped.
-        async let uploadsPrimary = fetchRSS(
-            url: YouTubeRSS.feedURL(for: channel.id),
-            channelId: channel.id,
-            session: session)
+        async let uploadsPrimary = fetchRSS(url: YouTubeRSS.feedURL(for: channelId), channelId: channelId, load: load)
         async let shortsFetch = fetchRSS(
-            url: YouTubeRSS.shortsFeedURL(for: channel.id),
-            channelId: channel.id,
-            session: session)
+            url: YouTubeRSS.shortsFeedURL(for: channelId), channelId: channelId, load: load)
 
         // Await both concurrent fetches before any serial work.
         let primaryResult = await uploadsPrimary
@@ -182,20 +195,21 @@ public struct LocalSubscriptionFeedService: Sendable {
         if let result = primaryResult {
             uploads = result
         } else if let fallback = await fetchRSS(
-            url: YouTubeRSS.fallbackFeedURL(for: channel.id),
-            channelId: channel.id,
-            session: session)
+            url: YouTubeRSS.fallbackFeedURL(for: channelId), channelId: channelId, load: load)
         {
             uploads = fallback
         } else {
             return nil
         }
+        return markingShorts(uploads, shortIDs: Set(shortsFetchResult?.videos.map(\.id) ?? []))
+    }
 
-        let shortIds = Set(shortsFetchResult?.videos.map(\.id) ?? [])
-        guard !shortIds.isEmpty else { return uploads }
-
+    /// Marks the uploads that also appear in the channel's Shorts feed (the uploads RSS feed
+    /// cannot tell Shorts apart).
+    static func markingShorts(_ uploads: RSSParseResult, shortIDs: Set<String>) -> RSSParseResult {
+        guard !shortIDs.isEmpty else { return uploads }
         let enriched = uploads.videos.map { v -> Video in
-            guard shortIds.contains(v.id) else { return v }
+            guard shortIDs.contains(v.id) else { return v }
             var copy = v
             copy.isShort = true
             return copy
@@ -203,18 +217,10 @@ public struct LocalSubscriptionFeedService: Sendable {
         return RSSParseResult(channelName: uploads.channelName, videos: enriched)
     }
 
-    private static func fetchRSS(url: URL, channelId: String, session: URLSession) async -> RSSParseResult? {
-        guard !Task.isCancelled else { return nil }
-        do {
-            let (data, response) = try await session.data(from: url)
-            guard let http = response as? HTTPURLResponse,
-                (200..<300).contains(http.statusCode)
-            else { return nil }
-            let result = parseYouTubeRSS(data, channelId: channelId)
-            return result.isValidFeed && !Task.isCancelled ? result : nil
-        } catch {
-            return nil
-        }
+    private static func fetchRSS(url: URL, channelId: String, load: RSSLoader) async -> RSSParseResult? {
+        guard !Task.isCancelled, let data = await load(url) else { return nil }
+        let result = parseYouTubeRSS(data, channelId: channelId)
+        return result.isValidFeed && !Task.isCancelled ? result : nil
     }
 
     // MARK: - InnerTube fallback
