@@ -36,6 +36,8 @@ public struct HomeView: View {
     @State var selectedPlaylist: Video?
     @State private var shortsPresentation: ShortsPresentation?
     @State private var channelDestination: ChannelDestination?
+    /// Name filter of the Channels list; kept here so reloads and channel pages do not clear it.
+    @State private var channelQuery = ""
     /// #62: nil = show every subscribed channel's videos. Session-only (not persisted
     /// to AppSettings) — reset when the Subscriptions videoGroups reload from scratch,
     /// same lifetime as a search filter rather than a durable preference.
@@ -353,7 +355,7 @@ extension HomeView {
                     feedEmptyState
                 } else if !sectionVM.subscribedChannels.isEmpty {
                     ChannelListView(
-                        channels: sectionVM.subscribedChannels,
+                        channels: sectionVM.subscribedChannels, query: $channelQuery,
                         changingIDs: sectionVM.changingSubscriptionIDs,
                         onSelect: { channel in
                             channelDestination = ChannelDestination(channelId: channel.id)
