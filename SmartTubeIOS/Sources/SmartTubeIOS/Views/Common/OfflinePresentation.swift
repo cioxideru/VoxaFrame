@@ -21,7 +21,8 @@ enum OfflinePresentation {
 
     /// A job's visible status. Waiting for translation is a queued job whose resolution was deferred.
     enum JobStatus: Equatable {
-        case queued, waitingForTranslation, resolving, downloading(Double), paused(Double), completed, failed, cancelled
+        case queued, waitingForTranslation, resolving, downloading(Double), paused(Double), pausedStartsOver
+        case completed, failed, cancelled
     }
 
     /// The one action a job row offers besides Delete task and files, which every job has.
@@ -39,7 +40,10 @@ enum OfflinePresentation {
     enum PageState: Equatable { case loading, storageError(String), empty, content }
 
     static func status(_ job: OfflineJob) -> JobStatus {
-        if job.isPaused, OfflineSizes.isActive(job) { return .paused(job.state == .downloading ? job.progress : 0) }
+        if job.isPaused, OfflineSizes.isActive(job) {
+            if job.restartsFromBeginning == true { return .pausedStartsOver }
+            return .paused(job.state == .downloading || job.progress > 0 ? job.progress : 0)
+        }
         return switch job.state {
         case .queued: job.nextResolutionAt == nil ? .queued : .waitingForTranslation
         case .resolving: .resolving

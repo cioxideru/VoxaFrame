@@ -61,6 +61,16 @@ public enum OfflineSizes {
         return values.volumeAvailableCapacity.map(Int64.init)
     }
 
+    /// The check before adding `tracks` to the queue: what active jobs still have to fetch plus the new tracks'
+    /// estimates. Measured partials are unknown here, so only the transport's own counters reduce the remainder.
+    public static func queueSpaceCheck(
+        free: Int64?, jobs: [OfflineJob], adding tracks: [OfflineTrack]
+    ) -> OfflineSpaceCheck {
+        let queued = totals(entries: [], jobs: jobs, sizes: OfflineDiskSizes()).remaining
+        let added = tracks.reduce(Int64(0)) { $0 + max(0, $1.estimatedBytes ?? 0) }
+        return spaceCheck(free: free, needed: queued + added)
+    }
+
     /// Unknown free space never warns: a guess must not block or alarm.
     public static func spaceCheck(free: Int64?, needed: Int64) -> OfflineSpaceCheck {
         guard let free else { return .enough }

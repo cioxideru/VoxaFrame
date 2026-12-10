@@ -99,6 +99,9 @@ public struct OfflineJob: Codable, Sendable, Identifiable {
     /// Absent in manifests written before pausing existed.
     public var pausedByUser: Bool?
     public var isPaused: Bool { pausedByUser == true }
+    /// A paused job lost its partial data with its system task (an HLS package, or a direct file before its first
+    /// complete range); resuming starts over. Cleared by the next progress, a retry or a resume.
+    public var restartsFromBeginning: Bool?
 }
 public struct OfflineRemoval: Codable, Sendable {
     public let videoID: String?
@@ -150,7 +153,7 @@ public enum OfflineLibraryError: Error, LocalizedError {
 }
 /// Serializes disk work; UI state is published only after an atomic manifest write.
 public actor OfflineLibraryStore {
-    public let directory: URL
+    nonisolated public let directory: URL
     private let homeDirectory: URL
     private let fileExists: @Sendable (URL) -> Bool
     private var value = OfflineSnapshot()
@@ -240,6 +243,7 @@ public actor OfflineLibraryStore {
         if let progress { next.jobs[index].progress = min(1, max(0, progress)) }
         if let track { next.jobs[index].track = track }
         if let bytes { next.jobs[index].bytes = bytes }
+        if progress != nil || bytes != nil { next.jobs[index].restartsFromBeginning = nil }
         next.jobs[index].error = error
         return try commit(next)
     }
@@ -257,6 +261,7 @@ public actor OfflineLibraryStore {
         job.nextResolutionAt = nil
         job.resolutionAttempts = 0
         job.pausedByUser = nil
+        job.restartsFromBeginning = nil
         next.jobs.append(job)
         return try commit(next)
     }
@@ -269,6 +274,7 @@ public actor OfflineLibraryStore {
             next.jobs[index].isPaused != paused
         else { return next }
         next.jobs[index].pausedByUser = paused ? true : nil
+        if !paused { next.jobs[index].restartsFromBeginning = nil }
         return try commit(next)
     }
     public func deferResolution(attempt: UUID, until date: Date) throws -> OfflineSnapshot {
@@ -354,18 +360,42 @@ public actor OfflineLibraryStore {
         }
         try? FileManager.default.removeItem(at: OfflineTransferReceipt.location(attempt, in: directory))
     }
-    public func recover(activeAttempts: Set<UUID>) throws -> OfflineSnapshot {
+    /// Requeues jobs whose system task is gone. A paused job listed in `keptPartials` (attempt → bytes of its partial
+    /// direct file) keeps its attempt and progress, so the transport continues from those bytes.
+    public func recover(activeAttempts: Set<UUID>, keptPartials: [UUID: Int64] = [:]) throws -> OfflineSnapshot {
         var next = try snapshot()
         let received = Set(try pendingReceipts().filter { $0.isPartial != true }.map(\.attempt))
         for index in next.jobs.indices where [.resolving, .downloading].contains(next.jobs[index].state) {
             if !activeAttempts.union(received).contains(next.jobs[index].attempt) {
-                next.jobs[index].attempt = UUID()
-                next.jobs[index].state = .queued
-                next.jobs[index].progress = 0
-                next.jobs[index].bytes = nil
+                Self.requeue(&next.jobs[index], kept: keptPartials[next.jobs[index].attempt])
             }
         }
         return try commit(next)
+    }
+
+    /// The system ended a paused job's task in this process (it reported a failure while paused).
+    @discardableResult public func requeuePaused(attempt: UUID, keptBytes: Int64?) throws -> OfflineSnapshot {
+        var next = try snapshot()
+        guard let index = next.jobs.firstIndex(where: { $0.attempt == attempt && $0.isPaused }),
+            [.resolving, .downloading].contains(next.jobs[index].state)
+        else { return next }
+        Self.requeue(&next.jobs[index], kept: keptBytes)
+        return try commit(next)
+    }
+
+    private static func requeue(_ job: inout OfflineJob, kept: Int64?) {
+        job.state = .queued
+        if job.isPaused, let kept, kept > 0 {
+            if let total = job.bytes?.total, total > 0 {
+                job.bytes = OfflineByteCounts(done: min(kept, total), total: total)
+                job.progress = min(1, Double(kept) / Double(total))
+            }
+            return
+        }
+        if job.isPaused, job.progress > 0 || (job.bytes?.done ?? 0) > 0 { job.restartsFromBeginning = true }
+        job.attempt = UUID()
+        job.progress = 0
+        job.bytes = nil
     }
     public func takeCompletedBatches() throws -> [(UUID, String)] {
         var next = try snapshot()

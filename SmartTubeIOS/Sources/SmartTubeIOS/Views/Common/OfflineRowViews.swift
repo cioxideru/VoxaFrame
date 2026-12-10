@@ -330,6 +330,11 @@ extension OfflinePresentation.JobStatus {
                     ? Text("Paused · \(progress, format: .percent.precision(.fractionLength(0)))", bundle: .module)
                     : Text("Paused", bundle: .module),
                 symbol: AppSymbol.pause, style: AnyShapeStyle(.secondary))
+        case .pausedStartsOver:
+            // The saved part did not survive a relaunch (an HLS package cannot continue without its system task).
+            OfflineStatusLabel(
+                text: Text("Paused · starts over when resumed", bundle: .module), symbol: AppSymbol.pause,
+                style: AnyShapeStyle(.secondary))
         case .completed:
             OfflineStatusLabel(
                 text: Text("Completed", bundle: .module), symbol: AppSymbol.checkmarkCircle,

@@ -21,6 +21,8 @@ protocol OfflineTransporting: Sendable {
     func setYielding(_ yielding: Bool) async
     /// Holds one attempt's transfer suspended until resumed; playback yielding never resumes a paused attempt.
     func setPaused(_ attempt: UUID, paused: Bool) async
+    /// Replaces every pause with `attempts` (the durable paused jobs) and suspends or resumes tasks to match.
+    func setPausedAttempts(_ attempts: Set<UUID>) async
     func setForeground(_ foreground: Bool)
 }
 
@@ -109,9 +111,8 @@ final class OfflineDownloadTransport: NSObject, OfflineTransporting, URLSessionD
         } else {
             var request = URLRequest(url: source.url)
             request.setValue(source.userAgent, forHTTPHeaderField: "User-Agent")
-            task = completionLock.withLock {
-                files.downloadTask(with: OfflineDownloadChunk.prepare(request, bounded: allowsChunking))
-            }
+            let prepared = completionLock.withLock { continuing(request, attempt: attempt, bounded: allowsChunking) }
+            task = completionLock.withLock { files.downloadTask(with: prepared) }
         }
         completionLock.withLock {
             retainedAttempts.insert(attempt)
@@ -286,41 +287,6 @@ final class OfflineDownloadTransport: NSObject, OfflineTransporting, URLSessionD
         }
     }
 
-    func setYielding(_ yielding: Bool) async {
-        let revision = completionLock.withLock {
-            pressureYielding = yielding
-            pressureRevision += 1
-            return pressureRevision
-        }
-        let tasks = await allTasks()
-        completionLock.withLock {
-            guard revision == pressureRevision else { return }
-            for task in tasks {
-                if yielding, task.state == .running { task.suspend() }
-                if !yielding, task.state == .suspended, !Self.isPaused(task, in: pausedAttempts) { task.resume() }
-            }
-        }
-    }
-
-    func setPaused(_ attempt: UUID, paused: Bool) async {
-        completionLock.withLock {
-            if paused { pausedAttempts.insert(attempt) } else { pausedAttempts.remove(attempt) }
-        }
-        let tasks = await allTasks().filter { $0.taskDescription == attempt.uuidString }
-        completionLock.withLock {
-            // A later call wins: act only while the recorded intent still matches this one.
-            guard pausedAttempts.contains(attempt) == paused else { return }
-            for task in tasks {
-                if paused, task.state == .running { task.suspend() }
-                if !paused, !pressureYielding, task.state == .suspended { task.resume() }
-            }
-        }
-    }
-
-    private static func isPaused(_ task: URLSessionTask, in paused: Set<UUID>) -> Bool {
-        task.taskDescription.flatMap(UUID.init(uuidString:)).map(paused.contains) ?? false
-    }
-
     func urlSession(
         _ session: URLSession, downloadTask: URLSessionDownloadTask,
         didWriteData bytesWritten: Int64, totalBytesWritten: Int64, totalBytesExpectedToWrite: Int64
@@ -414,7 +380,11 @@ final class OfflineDownloadTransport: NSObject, OfflineTransporting, URLSessionD
             stagingErrors.removeValue(forKey: id) ?? diagnostic
             ?? (cancelled ? "Download cancelled." : nil)
         if let failure {
-            if let staged { discardStaged(staged, attempt: id) }
+            // A paused direct file keeps its complete ranges and partial receipt when the system ends its task;
+            // the coordinator requeues the job and the next start continues after them.
+            let keepsPartial =
+                !cancelled && staged?.1 == false && completionLock.withLock { pausedAttempts.contains(id) }
+            if let staged, !keepsPartial { discardStaged(staged, attempt: id) }
             continuation.yield(.failed(id, failure))
         } else if let staged {
             do {
@@ -455,6 +425,72 @@ final class OfflineDownloadTransport: NSObject, OfflineTransporting, URLSessionD
 
     func urlSessionDidFinishEvents(forBackgroundURLSession session: URLSession) {
         if let id = session.configuration.identifier { continuation.yield(.drained(id)) }
+    }
+}
+
+/// Pauses, playback yielding and continuing kept partial files. Same file: these read the transport's locked state.
+extension OfflineDownloadTransport {
+    func setYielding(_ yielding: Bool) async {
+        let revision = completionLock.withLock {
+            pressureYielding = yielding
+            pressureRevision += 1
+            return pressureRevision
+        }
+        let tasks = await allTasks()
+        completionLock.withLock {
+            guard revision == pressureRevision else { return }
+            for task in tasks {
+                if yielding, task.state == .running { task.suspend() }
+                if !yielding, task.state == .suspended, !Self.isPaused(task, in: pausedAttempts) { task.resume() }
+            }
+        }
+    }
+
+    func setPaused(_ attempt: UUID, paused: Bool) async {
+        completionLock.withLock {
+            if paused { pausedAttempts.insert(attempt) } else { pausedAttempts.remove(attempt) }
+        }
+        let tasks = await allTasks().filter { $0.taskDescription == attempt.uuidString }
+        completionLock.withLock {
+            // A later call wins: act only while the recorded intent still matches this one.
+            guard pausedAttempts.contains(attempt) == paused else { return }
+            for task in tasks {
+                if paused, task.state == .running { task.suspend() }
+                if !paused, !pressureYielding, task.state == .suspended { task.resume() }
+            }
+        }
+    }
+
+    func setPausedAttempts(_ attempts: Set<UUID>) async {
+        completionLock.withLock { pausedAttempts = attempts }
+        let tasks = await allTasks()
+        completionLock.withLock {
+            guard pausedAttempts == attempts else { return }
+            for task in tasks {
+                let paused = Self.isPaused(task, in: attempts)
+                if paused, task.state == .running { task.suspend() }
+                if !paused, !pressureYielding, task.state == .suspended { task.resume() }
+            }
+        }
+    }
+
+    private static func isPaused(_ task: URLSessionTask, in paused: Set<UUID>) -> Bool {
+        task.taskDescription.flatMap(UUID.init(uuidString:)).map(paused.contains) ?? false
+    }
+
+    /// A paused job kept across a relaunch has complete ranges in `<attempt>.mp4`: continue after them. A partial
+    /// file that cannot be continued is removed, so the first range starts a fresh file.
+    private func continuing(_ request: URLRequest, attempt: UUID, bounded: Bool) -> URLRequest {
+        let partial = directory.appendingPathComponent("\(attempt.uuidString).mp4")
+        guard let size = (try? partial.resourceValues(forKeys: [.fileSizeKey]))?.fileSize, size > 0 else {
+            return OfflineDownloadChunk.prepare(request, bounded: bounded)
+        }
+        if let resumed = OfflineDownloadChunk.resuming(request, partialBytes: Int64(size), bounded: bounded) {
+            offlineTransportLog.notice("Continuing a kept partial download at \(size) bytes")
+            return resumed
+        }
+        try? FileManager.default.removeItem(at: partial)
+        return OfflineDownloadChunk.prepare(request, bounded: bounded)
     }
 }
 

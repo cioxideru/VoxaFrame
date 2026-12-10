@@ -103,6 +103,7 @@ public enum AccessibilityID {
     public static var offlineFreeSpace: String { "offline.freeSpace" }
     public static var offlineLowSpace: String { "offline.lowSpace" }
     public static var offlineQueueLowSpace: String { "offline.queueLowSpace" }
+    public static var offlineSpaceConfirm: String { "offline.spaceConfirm" }
     public static var offlineNetworkBanner: String { "offline.networkBanner" }
     public static var offlineNetworkBannerOpen: String { "offline.networkBanner.open" }
     public static var offlineNetworkBannerDismiss: String { "offline.networkBanner.dismiss" }

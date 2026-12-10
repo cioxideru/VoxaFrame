@@ -23,6 +23,13 @@ struct OfflineDownloadChunk {
         return ranged(request, start: 0, total: total, bounded: bounded)
     }
 
+    /// The request that continues a partial file of `partialBytes` complete bytes, or nil when it cannot continue
+    /// (no known length, or nothing left to fetch): the caller then starts over.
+    static func resuming(_ request: URLRequest, partialBytes: Int64, bounded: Bool = true) -> URLRequest? {
+        guard let total = totalBytes(in: request), partialBytes > 0, partialBytes < total else { return nil }
+        return ranged(request, start: partialBytes, total: total, bounded: bounded)
+    }
+
     private static func ranged(_ request: URLRequest, start: Int64, total: Int64, bounded: Bool) -> URLRequest {
         var next = request
         let end = bounded ? start + min(maximumBytes, total - start) - 1 : total - 1

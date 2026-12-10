@@ -16,6 +16,7 @@ struct OfflineDownloadsSheet: View {
     @State private var coordinator = OfflineCoordinator.shared
     @State private var sizes = OfflineDiskSizes()
     @State private var deletion: OfflineJob?
+    @State private var spaceRequest: OfflineSpaceRequest?
     @Environment(\.dismiss) private var dismiss
     @Environment(\.dynamicTypeSize) private var typeSize
 
@@ -109,6 +110,7 @@ struct OfflineDownloadsSheet: View {
             }
         }
         .offlineSizes($sizes, store: coordinator.store, snapshot: snapshot)
+        .offlineSpaceConfirmation($spaceRequest)
         #if os(macOS)
         .frame(minWidth: 480, idealWidth: 640, minHeight: 400, idealHeight: 600)
         #endif
@@ -229,7 +231,9 @@ struct OfflineDownloadsSheet: View {
         case .retry:
             Button {
                 guard !isLocked else { return }
-                coordinator.retry(job)
+                spaceRequest = OfflineSpaceRequest.gate([job.track], coordinator: coordinator) {
+                    coordinator.retry(job)
+                }
             } label: {
                 Text("Try Again", bundle: .module)
             }

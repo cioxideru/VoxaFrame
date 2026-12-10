@@ -54,6 +54,15 @@ final class OfflineFakeTransport: OfflineTransporting, @unchecked Sendable {
             pauseLog.append(PauseChange(attempt: attempt, paused: isPaused, whileYielding: yielding))
         }
     }
+    func setPausedAttempts(_ attempts: Set<UUID>) {
+        lock.withLock {
+            for attempt in paused.union(attempts) where paused.contains(attempt) != attempts.contains(attempt) {
+                pauseLog.append(
+                    PauseChange(attempt: attempt, paused: attempts.contains(attempt), whileYielding: yielding))
+            }
+            paused = attempts
+        }
+    }
     func setForeground(_ foreground: Bool) {}
 }
 struct OfflineFakeResolver: OfflineResolving {
