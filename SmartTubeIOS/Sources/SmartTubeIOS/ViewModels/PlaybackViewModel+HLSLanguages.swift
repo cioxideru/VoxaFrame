@@ -67,7 +67,7 @@ extension PlaybackViewModel {
         }
         Task { [weak item] in
             try? await Task.sleep(for: PlaybackTuning.bufferReleaseDelay)
-            item?.preferredForwardBufferDuration = 0
+            item?.releaseStartupForwardBuffer()
         }
 
         player.replaceCurrentItem(with: item)
@@ -214,7 +214,7 @@ extension PlaybackViewModel {
         item.preferredForwardBufferDuration = 2.0
         Task { [weak item] in
             try? await Task.sleep(for: PlaybackTuning.bufferReleaseDelay)
-            item?.preferredForwardBufferDuration = 0
+            item?.releaseStartupForwardBuffer()
         }
         player.replaceCurrentItem(with: item)
         itemObserverTask?.cancel()

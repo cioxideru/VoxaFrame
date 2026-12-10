@@ -430,8 +430,8 @@ extension PlaybackViewModel {
         item.audioTimePitchAlgorithm = .spectral
         // Fast-start: require only 0.5 s of buffered content before the first frame
         // fires (readyToPlay). At 360p / 1.5 Mbps this is ~94 KB — well under a
-        // single CDN segment. The forward buffer is reset to system default (0) in
-        // the quality ramp task after readyToPlay so scrubbing has enough lookahead.
+        // single CDN segment. The quality ramp task after readyToPlay sets the steady
+        // forward buffer so scrubbing and weak networks have enough lookahead.
         item.preferredForwardBufferDuration = 0.5
         // Apply quality hints when a non-auto preference is set. These steer AVPlayer's
         // ABR algorithm toward the user's preferred resolution without bypassing audio

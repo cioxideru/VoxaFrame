@@ -73,6 +73,13 @@ extension PlaybackViewModel {
         // dismissed the spinner before buffering completed on slow
         // networks (GitHub issue #53).
         self.isLoading = false
+        // After the first frame every streamed item buffers minutes ahead (HLS or direct): scrubbing has
+        // lookahead and a weak network can refill during playback.
+        Task { [weak item] in
+            try? await Task.sleep(for: PlaybackTuning.qualityRampDelay)
+            guard !Task.isCancelled else { return }
+            item?.releaseStartupForwardBuffer()
+        }
         // Fast-start quality ramp: first frame is visible now. Upgrade
         // ABR hints to the user's preferred quality so AVPlayer switches
         // to a higher-quality variant during continued playback. This is
@@ -83,19 +90,16 @@ extension PlaybackViewModel {
                 try? await Task.sleep(for: PlaybackTuning.qualityRampDelay)
                 guard let self, !Task.isCancelled else { return }
                 self.timeToHighQualityMs = Int(Date().timeIntervalSince(self.videoLoadStartedAt) * 1000)
-                // Reset to system default so scrubbing has a comfortable
-                // forward buffer after the first frame is on screen.
-                item?.preferredForwardBufferDuration = 0
                 if let height = targetMaxH {
                     let hf = CGFloat(height)
                     item?.preferredMaximumResolution = CGSize(width: hf * 4, height: hf)
                     item?.preferredPeakBitRate = self.peakBitRate(for: height)
-                    playerLog.notice("[fast-start] ABR ramp → \(height)p + buffer unconstrained")
+                    playerLog.notice("[fast-start] ABR ramp → \(height)p")
                 } else {
                     item?.preferredMaximumResolution = .zero
                     item?.preferredPeakBitRate = 0
                     playerLog.notice(
-                        "[fast-start] ABR ramp → Auto (unconstrained) + buffer unconstrained")
+                        "[fast-start] ABR ramp → Auto (unconstrained)")
                 }
             }
         }
