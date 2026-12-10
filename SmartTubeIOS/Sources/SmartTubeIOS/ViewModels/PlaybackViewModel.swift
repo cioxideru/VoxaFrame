@@ -428,6 +428,8 @@ public final class PlaybackViewModel {
     /// beginScrubbing() that SwiftUI's Slider fires immediately after commitScrub
     /// causes a binding re-evaluation and the slider thumb re-positions itself.
     var lastCommitScrubTime: Date = .distantPast
+    /// The latest `seek(to:)` that has not completed yet, so rapid relative seeks add up.
+    @ObservationIgnored var pendingSeek: PendingSeek?
     /// Debounce task for preview seeks while dragging the slider.
     /// Fires a seek after the thumb has been held still for 300 ms.
     var seekDebounceTask: Task<Void, Never>?

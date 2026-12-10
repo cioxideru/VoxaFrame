@@ -311,6 +311,50 @@ struct SponsorBlockSkipManagerTests {
         #expect(manager.currentToastSegment == segment)
     }
 
+    @Test(
+        "An outro ends the video from the known length while the item's length is unknown", arguments: [Double.nan, 0])
+    @MainActor func outroEndsVideoWhileItemDurationUnknown(itemDuration: Double) {
+        let manager = SponsorBlockSkipManager()
+        let delegate = SpyDelegate()
+        let player = SeekSpy()
+        player.sponsorBlockDuration = itemDuration
+        delegate.duration = 100
+        delegate.settings.sponsorBlockActions[.outro] = .skip
+        manager.delegate = delegate
+        manager.player = player
+        manager.sponsorSegments = [SponsorSegment(id: UUID(), start: 90, end: 100, category: .outro)]
+
+        #expect(manager.checkSponsorSkip(at: 91))
+        #expect(delegate.playbackEndCalled)
+        #expect(player.targets.isEmpty)
+    }
+
+    @Test("The skip button ends the video from the known length while the item's length is unknown")
+    @MainActor func manualOutroSkipUsesKnownDuration() {
+        let manager = SponsorBlockSkipManager()
+        let delegate = SpyDelegate()
+        let player = SeekSpy()
+        player.sponsorBlockDuration = .nan
+        delegate.duration = 100
+        delegate.settings.sponsorBlockActions[.outro] = .showToast
+        manager.delegate = delegate
+        manager.player = player
+        let segment = SponsorSegment(id: UUID(), start: 90, end: 100, category: .outro)
+        manager.sponsorSegments = [segment]
+        manager.currentToastSegment = segment
+        manager.skipToastSegment()
+        #expect(delegate.playbackEndCalled)
+        #expect(delegate.seekCalled == nil)
+    }
+
+    @Test("A finite item length wins over the known length")
+    func effectiveDurationPrefersItem() {
+        #expect(SponsorBlockSkipManager.effectiveDuration(item: 120, known: 100) == 120)
+        #expect(SponsorBlockSkipManager.effectiveDuration(item: .nan, known: 100) == 100)
+        #expect(SponsorBlockSkipManager.effectiveDuration(item: .infinity, known: 100) == 100)
+        #expect(SponsorBlockSkipManager.effectiveDuration(item: nil, known: 100) == 100)
+    }
+
     @Test("reset() forgets handled segments")
     @MainActor func resetForgetsHandledSegments() {
         let segment = SponsorSegment(id: UUID(), start: 10, end: 30, category: .sponsor)

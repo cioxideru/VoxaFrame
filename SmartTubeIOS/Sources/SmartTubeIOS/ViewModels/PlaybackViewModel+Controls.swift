@@ -105,21 +105,30 @@ extension PlaybackViewModel {
     /// `showControls()` themselves after this.
     public func seek(to time: TimeInterval) {
         guard let item = player.currentItem else { return }
+        pendingSeek = PendingSeek(item: item, target: time)
         player.seek(
             to: CMTime(seconds: time, preferredTimescale: 600),
             toleranceBefore: .zero,
             toleranceAfter: .zero
         ) { [weak self, weak item] finished in
             Task { @MainActor [weak self, weak item] in
-                guard finished, let self, let item, self.player.currentItem === item else { return }
+                guard let self else { return }
+                // A newer seek owns the pending target; only the latest one clears it.
+                if self.pendingSeek?.item === item, self.pendingSeek?.target == time { self.pendingSeek = nil }
+                guard finished, let item, self.player.currentItem === item else { return }
                 self.currentTime = time
                 self.refreshBufferedSpan()
             }
         }
     }
 
+    /// Rapid presses add up: while a seek is in flight the next one starts from its target, not from the
+    /// `currentTime` it has not reached yet.
     public func seekRelative(seconds: TimeInterval) {
-        seek(to: max(0, currentTime + seconds))
+        let base = pendingSeek.flatMap { $0.item === player.currentItem ? $0.target : nil } ?? currentTime
+        var target = max(0, base + seconds)
+        if duration > 0 { target = min(target, duration) }
+        seek(to: target)
         showControls()
     }
 
@@ -152,4 +161,10 @@ extension PlaybackViewModel {
         }
         playerLog.notice("[hold-speed] ended — restored to \(self.settings.playbackSpeed)×")
     }
+}
+
+/// A `seek(to:)` on `item` that has not completed yet.
+struct PendingSeek {
+    weak var item: AVPlayerItem?
+    let target: TimeInterval
 }
