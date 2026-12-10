@@ -24,16 +24,26 @@ struct ChannelListView: View {
 
     var body: some View {
         #if os(tvOS)
-        ScrollView {
-            LazyVStack(spacing: 0) {
-                ForEach(visibleChannels) { channel in
-                    row(channel)
-                    Divider()
-                        .padding(.leading, VFSpace.s48 + VFSpace.s24)
+        VStack(spacing: VFSpace.s16) {
+            ChannelSearchField(query: $query)
+                .focusSection()
+            ScrollView {
+                LazyVStack(spacing: 0) {
+                    ForEach(visibleChannels) { channel in
+                        row(channel)
+                        Divider()
+                            .padding(.leading, VFSpace.s48 + VFSpace.s24)
+                    }
                 }
             }
+            .overlay {
+                if visibleChannels.isEmpty {
+                    ContentUnavailableView.search(text: query)
+                        .accessibilityIdentifier(AccessibilityID.subscriptionSearchEmpty)
+                }
+            }
+            .focusSection()
         }
-        .focusSection()
         .confirmationDialog("Unsubscribe?", isPresented: $confirmUnsubscribe, titleVisibility: .visible) {
             confirmationButtons
         } message: {
@@ -131,23 +141,21 @@ struct ChannelListView: View {
 
 // MARK: - ChannelSearchField
 
-#if !os(tvOS)
 /// The name filter above the Channels list. An inline field rather than `.searchable`: Home hides its
-/// navigation bar and the app's Search tab already owns the system search field.
+/// navigation bar and the app's Search tab already owns the system search field. On tvOS it is the plain
+/// focusable field (Select opens the system keyboard, which also clears it).
 private struct ChannelSearchField: View {
     @Binding var query: String
 
     var body: some View {
+        #if os(tvOS)
+        field
+        #else
         HStack(spacing: VFSpace.s8) {
             Image(systemName: AppSymbol.search)
                 .foregroundStyle(.secondary)
                 .accessibilityHidden(true)
-            TextField(text: $query, prompt: Text("Search channels", bundle: .module)) {
-                Text("Search channels", bundle: .module)
-            }
-            .autocorrectionDisabled()
-            .submitLabel(.search)
-            .accessibilityIdentifier(AccessibilityID.subscriptionSearchField)
+            field
             if !query.isEmpty {
                 Button {
                     query = ""
@@ -170,9 +178,18 @@ private struct ChannelSearchField: View {
         .background(.quaternary, in: RoundedRectangle(cornerRadius: VFRadius.small, style: .continuous))
         .padding(.horizontal, VFSpace.s16)
         .padding(.vertical, VFSpace.s8)
+        #endif
+    }
+
+    private var field: some View {
+        TextField(text: $query, prompt: Text("Search channels", bundle: .module)) {
+            Text("Search channels", bundle: .module)
+        }
+        .autocorrectionDisabled()
+        .submitLabel(.search)
+        .accessibilityIdentifier(AccessibilityID.subscriptionSearchField)
     }
 }
-#endif
 
 // MARK: - ChannelListRow
 
