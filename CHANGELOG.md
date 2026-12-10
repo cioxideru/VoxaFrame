@@ -19,6 +19,15 @@ All notable changes to VoxaFrame and its SmartTube predecessor are documented he
 
 ### Fixed
 
+- A downloaded video continues from where you stopped instead of starting over, with the same rules as streaming: a video YouTube reports as fully watched and Shorts start from the beginning (PLAN-0056).
+- Playback resumes after a phone call or Siri even when a second interruption starts before the first one ends (PLAN-0056).
+- Stopping the Shorts player no longer removes the main player's lock-screen and Control Center controls or its Now Playing info (PLAN-0056).
+- Pausing or playing from the Picture in Picture window or other system controls is no longer mistaken for a stall, so a pause stays paused, also in the last second of a video (PLAN-0056).
+- Quick presses of the skip buttons add up instead of jumping only once, and a SponsorBlock outro can end a video before its length has loaded (PLAN-0056).
+- Signing out can no longer be undone by a token refresh, account lookup or cookie exchange that finishes afterwards (PLAN-0056).
+- Sign-in with a code keeps waiting through a temporary Google error or a request to slow down instead of failing (PLAN-0056).
+- Playback speeds show their exact value, such as 1.25× and 1.75×, instead of 1.2× and 1.8× (PLAN-0056).
+- With the mini player turned off, swiping the player down, closing Picture in Picture or turning the setting off closes the player instead of leaving the mini player on screen (PLAN-0056).
 - A downloaded video saved with a separate audio track no longer counts twice its real length: YouTube's video files made AVFoundation report double the duration, which also went into the offline player (PLAN-0055).
 
 - History follows the account order, so a video watched in the official YouTube app appears at the top instead of below every video played in VoxaFrame; a recent VoxaFrame watch YouTube has not listed yet stays on top. History refreshes when the tab or the app is shown again, keeping the pages already loaded (PLAN-0053).

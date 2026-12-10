@@ -19,6 +19,10 @@ tracks unfinished work, debt, missing verification, and decisions.
 
 ## Active
 
+- [PLAN-0057: Second batch from neighbouring forks](active/fork-batch2-0057.md) — media services reset,
+  external display, lock-screen progress, weak networks, download pause, free space, offline launch, channel search,
+  iPad thumbnails and pull-to-refresh; five parallel branches.
+
 - [PLAN-0027: VoxaFrame redesign](active/voxaframe-redesign.md) — staged SwiftUI rollout of the new interface; stage 0 in progress.
 
 - [PLAN-0004: Firebase removal review fixes](active/firebase-review-fixes.md) — review findings 2–6; coordinator owns build/test acceptance.
@@ -28,6 +32,8 @@ tracks unfinished work, debt, missing verification, and decisions.
 - [PLAN-0003: BotGuard / PoToken](active/BotGuard.md) — implemented foundations; live acceptance and token lifetime remain open.
 
 ## Completed
+
+- [PLAN-0056: Small fixes from neighbouring forks](completed/fork-fixes-0056.md) — downloaded videos resume, playback resumes after a second interruption, owner-scoped lock-screen controls, PiP pauses are not stalls, rapid seeks add up, late sign-in replies after sign-out dropped, code sign-in survives temporary errors, exact speed labels, mini player off closes the player; four parallel branches, Codex review, package checks and iOS/tvOS builds passed; device checks in OQ-0028.
 
 - [PLAN-0055: Share a downloaded video as one file](completed/offline-file-share.md) — Playback options prepare the chosen video, audio and Yandex voice-over as one MP4 (passthrough, or a re-encode for the voice-over mix) for the share sheet, plus Save to Disk on macOS; shareable variants marked, HLS hides the File section; doubled length of YouTube's fragmented MP4 fixed; package checks, all builds and an iPad check passed; HLS export in OQ-0027.
 
