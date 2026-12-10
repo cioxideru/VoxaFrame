@@ -288,6 +288,8 @@ public final class PlaybackViewModel {
     public internal(set) var player: AVPlayer
     @ObservationIgnored var playbackDemand = PlaybackDemandAdapter()
     @ObservationIgnored var shortsPreloader: ShortsPreloader?
+    /// Player factory, failure observers and the pending resume after a media services reset.
+    @ObservationIgnored let mediaServicesReset = MediaServicesResetRecovery()
     // Created and replaced on MainActor; nonisolated access is only for cleanup after the last reference is released.
     @ObservationIgnored nonisolated(unsafe) var timeObserver: (player: AVPlayer, token: Any)?
     // Registered and removed on MainActor; deinit only removes the final token after all owners are gone.
@@ -536,16 +538,18 @@ public final class PlaybackViewModel {
         )
         self.comments = CommentsController(api: api)
 
-        player.allowsExternalPlayback = true
+        Self.configureVideoPlayer(player)
         setupTimeObserver()
         setupRateObserver()
         setupBufferedRangeObserver()
+        observeMediaServicesFailures(of: player)
         #if canImport(UIKit)
         // Lock-screen commands are installed when this player starts playback, not here: SwiftUI can create
         // throwaway players (e.g. a Shorts view's initial state) that must not take over the main player's handlers.
         setupAudioSessionObserver()
         setupRouteChangeObserver()
         setupAirPlayObserver()
+        setupMediaServicesResetObserver()
         #endif
 
         // Wire delegates (self is now fully initialised).

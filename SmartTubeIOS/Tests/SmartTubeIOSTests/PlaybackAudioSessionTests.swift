@@ -183,6 +183,20 @@ struct PlaybackAudioSessionTests {
         #expect(!probe.calledOnMain)
     }
 
+    @Test("A media services reset reconfigures and reactivates the session for the same owner (PLAN-0057)")
+    func mediaServicesResetReconfiguresSession() async throws {
+        let probe = AudioSessionDriverProbe()
+        let session = PlaybackAudioSession(driver: probe.driver)
+        let id = session.begin()
+        #expect(try await session.activate(id))
+        session.markMediaServicesReset()
+        #expect(try await session.activate(id))
+        #expect(probe.snapshot == ["configure", "activate", "configure", "activate"])
+        // The flag is consumed: an ordinary repeat activation is still a no-op.
+        #expect(try await session.activate(id))
+        #expect(probe.snapshot.count == 4)
+    }
+
     @Test func delayedOldStopAndActivationCannotAffectNewOwner() async throws {
         let probe = AudioSessionDriverProbe()
         let session = PlaybackAudioSession(driver: probe.driver)

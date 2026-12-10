@@ -5,28 +5,7 @@ extension PlaybackViewModel {
     /// Called only after the outgoing session's tasks, translation and item have been cleared.
     func adoptPreparedShortPlayer(_ preparedPlayer: AVPlayer) {
         precondition(isShortsPlayer)
-        let wasMuted = player.isMuted
-        if let timeObserver { timeObserver.player.removeTimeObserver(timeObserver.token) }
-        timeObserver = nil
-        rateObserver?.invalidate()
-        airPlayObserver?.invalidate()
-        invalidateBufferedRangeObservers()
-        player = preparedPlayer
-        updatePlaybackDemand()
-        player.isMuted = wasMuted
-        player.allowsExternalPlayback = true
-        player.preventsDisplaySleepDuringVideoPlayback = true
-        qualityManager.player = player
-        audioManager.player = player
-        sponsorBlockManager.player = player
-        shortsPreloader?.player = player
-        setupTimeObserver()
-        setupRateObserver()
-        setupBufferedRangeObserver()
-        refreshBufferedSpan()
-        #if canImport(UIKit)
-        setupAirPlayObserver()
-        #endif
+        installPlayer(preparedPlayer)
     }
 
     func preloadNextShort(_ video: Video?) {

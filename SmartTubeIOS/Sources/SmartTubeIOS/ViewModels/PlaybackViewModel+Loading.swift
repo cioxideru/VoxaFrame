@@ -229,6 +229,7 @@ extension PlaybackViewModel {
     /// Resets the retry guard and reloads the current video from scratch.
     public func retryLoad() {
         guard let video = currentVideo else { return }
+        prepareRetryAfterMediaServicesReset()
         loadTask?.cancel()
         resetPlaybackForLoad(video: video, incognito: isIncognito)
         isLoading = true
