@@ -63,6 +63,18 @@ public final class PlayerStateStore {
     }
 
     public internal(set) var presentation: Presentation = .hidden
+
+    /// Mirrors `AppSettings.miniPlayerEnabled` (kept in step by `MainTabView`). Turning it off closes a video
+    /// sitting in the mini-player bar; system dismissals and the end of Picture in Picture follow it too.
+    var miniPlayerEnabled = true {
+        didSet {
+            guard miniPlayerEnabled != oldValue,
+                MiniPlayerPolicy.afterSettingChange(
+                    miniPlayerEnabled: miniPlayerEnabled, isInMiniPlayer: presentation == .miniPlayer) == .close
+            else { return }
+            stop()
+        }
+    }
     /// A dismissal from an older cover must not collapse a newly opened video.
     private(set) var fullScreenRequestID = UUID()
 
@@ -235,7 +247,13 @@ public final class PlayerStateStore {
 
     func fullScreenCoverDismissed(requestID: UUID) {
         guard requestID == fullScreenRequestID, presentation == .fullScreen else { return }
-        minimize(reason: "cover-dismissed")
+        let outcome = MiniPlayerPolicy.afterCoverDismissal(
+            miniPlayerEnabled: miniPlayerEnabled,
+            pictureInPictureActiveOrStarting: isPiPActive || pipStartRequestID != nil)
+        switch outcome {
+        case .minimize: minimize(reason: "cover-dismissed")
+        case .close: stop()
+        }
     }
 
     /// Stop playback completely and hide the player UI.

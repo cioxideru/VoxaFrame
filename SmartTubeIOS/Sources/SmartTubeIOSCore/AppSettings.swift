@@ -245,6 +245,12 @@ public struct AppSettings: Codable {
     /// Canonical ordered list of selectable playback speeds — single source of truth.
     public static let availableSpeeds: [Double] = [0.25, 0.5, 0.75, 1.0, 1.25, 1.5, 1.75, 2.0]
 
+    /// A playback speed as the user reads it: "1×", "1.25×", "1.75×" — exact, up to two fraction digits, in the
+    /// given locale's number format. The one speed label for Settings, the player's menus and the Shorts player.
+    public static func speedLabel(_ speed: Double, locale: Locale = .autoupdatingCurrent) -> String {
+        "\(speed.formatted(.number.precision(.fractionLength(0...2)).locale(locale)))×"
+    }
+
     /// Canonical ordered list of selectable seek-interval values (seconds) — used by Stepper on iOS and Picker on tvOS.
     public static let availableSeekOptions: [Int] = [5, 10, 15, 20, 30, 45, 60]
 
