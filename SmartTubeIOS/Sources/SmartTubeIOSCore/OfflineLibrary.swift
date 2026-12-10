@@ -140,6 +140,10 @@ public struct OfflineTransferReceipt: Codable, Sendable {
     public static func location(_ attempt: UUID, in directory: URL) -> URL {
         directory.appendingPathComponent("receipt-\(attempt.uuidString).json")
     }
+    /// Resume data of a parked direct file. Named by the attempt, so every cleanup by attempt removes it too.
+    public static func resumeDataLocation(_ attempt: UUID, in directory: URL) -> URL {
+        directory.appendingPathComponent("\(attempt.uuidString).resume")
+    }
 }
 public enum OfflineLibraryError: Error, LocalizedError {
     case invalidFile, unavailable, missingAudio
@@ -334,6 +338,19 @@ public actor OfflineLibraryStore {
         }
         return committed
     }
+    /// Removes what a cancelled attempt left on disk with no transfer owning it: its receipts, its partial file and
+    /// its resume data. Only files named by the attempt inside the library folder are touched.
+    public func discardLeftovers(attempt: UUID) throws {
+        for receipt in try pendingReceipts() where receipt.attempt == attempt {
+            discard(attempt: attempt, url: receipt.url, systemPackage: receipt.systemPackage)
+        }
+        guard FileManager.default.fileExists(atPath: directory.path) else { return }
+        for url in try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
+        where url.deletingPathExtension().lastPathComponent == attempt.uuidString && Self.contains(url, in: directory) {
+            try removeIfPresent(url)
+        }
+    }
+
     public func pendingReceipts() throws -> [OfflineTransferReceipt] {
         guard FileManager.default.fileExists(atPath: directory.path) else { return [] }
         return try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
@@ -373,26 +390,29 @@ public actor OfflineLibraryStore {
         return try commit(next)
     }
 
-    /// The system ended a paused job's task in this process (it reported a failure while paused).
+    /// A paused transfer's task ended in this process: parked for resume data, or ended by the system. The pause
+    /// itself may still be on its way to the manifest, so the flag is not required here.
     @discardableResult public func requeuePaused(attempt: UUID, keptBytes: Int64?) throws -> OfflineSnapshot {
         var next = try snapshot()
-        guard let index = next.jobs.firstIndex(where: { $0.attempt == attempt && $0.isPaused }),
+        guard let index = next.jobs.firstIndex(where: { $0.attempt == attempt }),
             [.resolving, .downloading].contains(next.jobs[index].state)
         else { return next }
         Self.requeue(&next.jobs[index], kept: keptBytes)
         return try commit(next)
     }
 
+    /// `kept` is what survives on disk for this attempt (complete ranges, or the fetched bytes resume data covers):
+    /// the attempt continues from it. Nil starts a new attempt from zero.
     private static func requeue(_ job: inout OfflineJob, kept: Int64?) {
         job.state = .queued
-        if job.isPaused, let kept, kept > 0 {
+        if let kept {
             if let total = job.bytes?.total, total > 0 {
                 job.bytes = OfflineByteCounts(done: min(kept, total), total: total)
                 job.progress = min(1, Double(kept) / Double(total))
             }
             return
         }
-        if job.isPaused, job.progress > 0 || (job.bytes?.done ?? 0) > 0 { job.restartsFromBeginning = true }
+        if job.progress > 0 || (job.bytes?.done ?? 0) > 0 { job.restartsFromBeginning = true }
         job.attempt = UUID()
         job.progress = 0
         job.bytes = nil

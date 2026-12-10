@@ -63,6 +63,30 @@ extension OfflineCoordinator {
         return Int64(size)
     }
 
+    /// A paused direct file parked its task. What it fetched survives on disk: resume data covers every byte the
+    /// transport counted, otherwise only the complete ranges do. The same attempt continues on resume.
+    func requeueParked(_ attempt: UUID) async throws {
+        guard let job = snapshot.jobs.first(where: { $0.attempt == attempt }) else { return }
+        let hasResumeData = FileManager.default.fileExists(
+            atPath: OfflineTransferReceipt.resumeDataLocation(attempt, in: store.directory).path)
+        let receipt = try await store.pendingReceipts().first { $0.attempt == attempt && $0.isPartial == true }
+        let ranges = receipt.flatMap(keepablePartialBytes) ?? receipt.flatMap { Self.fileBytes($0.url) }
+        let kept = hasResumeData ? max(job.bytes?.done ?? 0, ranges ?? 0) : ranges
+        apply(try await store.requeuePaused(attempt: attempt, keptBytes: kept))
+        transport.acknowledge(attempt)
+    }
+
+    /// A cancelled job that no transfer owns (a paused job recovered or parked without a task) would otherwise keep
+    /// its partial file and resume data: no completion arrives to remove them, and a retry starts a new attempt.
+    func discardLeftovers(of attempt: UUID) async throws {
+        guard !(await transport.activeAttempts()).contains(attempt) else { return }
+        try await store.discardLeftovers(attempt: attempt)
+    }
+
+    private static func fileBytes(_ url: URL) -> Int64? {
+        (try? url.resourceValues(forKeys: [.fileSizeKey]))?.fileSize.map(Int64.init)
+    }
+
     /// The system ended a paused transfer: keep it paused, with its complete ranges when it has them.
     func requeueEndedPause(_ attempt: UUID) async throws {
         let receipt = try await store.pendingReceipts().first { $0.attempt == attempt && $0.isPartial == true }

@@ -254,6 +254,7 @@ public final class OfflineCoordinator {
                 apply(try await store.update(attempt: job.attempt, state: .cancelled))
                 resolverTasks.removeValue(forKey: job.attempt)?.cancel()
                 await transport.cancel(job.attempt)
+                try await discardLeftovers(of: job.attempt)
                 pump()
             } catch { blockPersistence(error) }
         }
@@ -400,6 +401,8 @@ public final class OfflineCoordinator {
             case .failed(let attempt, let reason):
                 apply(try await store.update(attempt: attempt, state: .failed, error: reason))
                 transport.acknowledge(attempt)
+            case .parked(let attempt):
+                try await requeueParked(attempt)
             case .drained(let identifier):
                 drainedSessions.insert(identifier)
                 finishBackgroundEvents(identifier)
