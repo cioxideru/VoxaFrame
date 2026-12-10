@@ -68,8 +68,7 @@ struct AppEntry: App {
             guard authService.isSignedIn, let token = authService.accessToken else { return nil }
             await api.setAuthToken(token)
             await api.setSAPISID(authService.sapisid)
-            // Account plus Brand Account channel: queued subscription alerts belong to this pair.
-            return "\(authService.gaiaId ?? "account")|\(authService.activePageId ?? "")"
+            return NewUploadAlerts.accountIdentity(gaiaId: authService.gaiaId, pageId: authService.activePageId)
         }
         #endif
         let homeViewModel = HomeViewModel(api: api)

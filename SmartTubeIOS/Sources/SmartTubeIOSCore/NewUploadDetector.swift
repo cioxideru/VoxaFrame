@@ -59,9 +59,15 @@ public struct SeenUploads: Codable, Equatable, Sendable {
 
     /// Drops queued alerts that came from an account other than `activeAccount` (sign-out, an
     /// account switch or a Brand Account switch), so one account's subscriptions are never
-    /// announced to another.
+    /// announced to another. `nil` means signed out; an empty identity means signed in but not
+    /// identifiable (no account ID yet after a relaunch), and then every account-derived alert is
+    /// dropped, since it cannot be shown to belong to this account.
     public mutating func dropPending(notFrom activeAccount: String?) {
-        pending.removeAll { $0.account != nil && $0.account != activeAccount }
+        let active = activeAccount ?? ""
+        pending.removeAll { item in
+            guard let account = item.account else { return false }
+            return active.isEmpty || account != active
+        }
     }
 
     /// The notification for `videoID` was submitted.

@@ -154,7 +154,8 @@ public final class NewUploadAlerts {
     private var localSources: [any UploadFeedSource] = []
     private var accountSource: (any UploadFeedSource)?
     /// Brings the account session up to date and returns the active account's identity (account
-    /// and Brand Account channel), or `nil` when signed out.
+    /// and Brand Account channel), `nil` when signed out, or an empty string when signed in but the
+    /// account ID is not known (queued subscription alerts are then dropped, never delivered).
     private var prepareAccount: @MainActor () async -> String? = { nil }
     private var settings: @MainActor () -> AppSettings = { AppSettings() }
     private var playbackYielding: @MainActor () -> Bool = { false }
@@ -205,6 +206,15 @@ public final class NewUploadAlerts {
         self.prepareAccount = prepareAccount
         self.settings = settings
         self.playbackYielding = playbackYielding
+    }
+
+    /// The identity queued subscription alerts are tagged with: the account plus its Brand Account
+    /// channel. The account ID is not kept across launches (it comes with the web cookies), so
+    /// without it the identity is empty and queued subscription alerts are dropped instead of
+    /// possibly reaching a different account.
+    nonisolated public static func accountIdentity(gaiaId: String?, pageId: String?) -> String {
+        guard let gaiaId, !gaiaId.isEmpty else { return "" }
+        return "\(gaiaId)|\(pageId ?? "")"
     }
 
     // MARK: Settings

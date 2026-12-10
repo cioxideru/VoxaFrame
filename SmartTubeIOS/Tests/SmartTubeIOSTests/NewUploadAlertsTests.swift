@@ -122,6 +122,7 @@ private struct Harness {
     let scheduler: FakeScheduler
     let clock: Clock
     let store: SeenUploadsStore
+    let suiteName = "uploads-\(UUID().uuidString)"
     let alerts: NewUploadAlerts
     let settings = SettingsBox()
 
@@ -131,7 +132,7 @@ private struct Harness {
         throws
     {
         self.poster = poster
-        store = SeenUploadsStore(suiteName: "uploads-\(UUID().uuidString)")
+        store = SeenUploadsStore(suiteName: suiteName)
         let clock = Clock()
         let scheduler = FakeScheduler()
         self.clock = clock
@@ -424,6 +425,42 @@ struct NewUploadAlertsTests {
         await harness.alerts.check(.background)
         #expect(harness.poster.posted.isEmpty)
         #expect(await harness.store.current().pending.isEmpty)
+    }
+
+    @Test(
+        "after an account switch and a relaunch without account IDs, the previous account's queued alerts are dropped")
+    func relaunchWithoutAccountID() async throws {
+        // Account A, signed in from saved cookies: the session works but its account ID is unknown.
+        let harness = try Harness(signedIn: true)
+        harness.settings.account = NewUploadAlerts.accountIdentity(gaiaId: nil, pageId: nil)
+        await harness.alerts.check(.enabled)
+        harness.account.set([video("s2", channel: "UC2"), video("s1", channel: "UC2")])
+        harness.poster.setOutcome { _ in false }
+        await harness.alerts.check(.background)
+        #expect(await harness.store.current().pending.map(\.video.id) == ["s2"])
+
+        // Switch to account B and relaunch: again saved cookies and no account ID.
+        let poster = FakePoster()
+        let relaunched = NewUploadAlerts(
+            poster: poster, store: SeenUploadsStore(suiteName: harness.suiteName),
+            scheduler: FakeScheduler(), now: { harness.clock.now }, sleep: { _ in throw CancellationError() })
+        let box = harness.settings
+        relaunched.configure(
+            localSources: [harness.local], accountSource: FakeUploadSource([video("b1", channel: "UC3")]),
+            prepareAccount: { NewUploadAlerts.accountIdentity(gaiaId: nil, pageId: nil) }, settings: { box.settings },
+            playbackYielding: { false })
+        await relaunched.check(.background)
+
+        #expect(poster.attempted.isEmpty)
+        #expect(await SeenUploadsStore(suiteName: harness.suiteName).current().pending.isEmpty)
+    }
+
+    @Test("the account identity is the account plus its channel, and empty without an account ID")
+    func accountIdentity() {
+        #expect(NewUploadAlerts.accountIdentity(gaiaId: "123", pageId: nil) == "123|")
+        #expect(NewUploadAlerts.accountIdentity(gaiaId: "123", pageId: "brand") == "123|brand")
+        #expect(NewUploadAlerts.accountIdentity(gaiaId: nil, pageId: "brand").isEmpty)
+        #expect(NewUploadAlerts.accountIdentity(gaiaId: "", pageId: nil).isEmpty)
     }
 
     @Test("notification content groups by channel and opens the video")

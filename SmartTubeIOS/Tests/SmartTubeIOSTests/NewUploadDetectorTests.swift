@@ -156,6 +156,15 @@ struct NewUploadDetectorTests {
         #expect(state.pending.map(\.video.id) == ["n"])
     }
 
+    @Test("an unknown account identity drops every account-derived alert, including its own")
+    func pendingUnknownAccount() {
+        var state = SeenUploads(pending: [
+            .init(video: video("n")), .init(video: video("a"), account: "acct"), .init(video: video("u"), account: ""),
+        ])
+        state.dropPending(notFrom: "")
+        #expect(state.pending.map(\.video.id) == ["n"])
+    }
+
     @Test("the queue keeps only the newest undelivered notifications")
     func pendingCap() {
         let old = (0..<NewUploadDetector.maxPending).map { SeenUploads.Pending(video: video("p\($0)")) }
