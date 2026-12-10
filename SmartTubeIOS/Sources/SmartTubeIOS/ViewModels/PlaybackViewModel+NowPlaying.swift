@@ -1,10 +1,10 @@
 import AVFoundation
+import MediaPlayer
 import SmartTubeIOSCore
 import os
 
 #if canImport(UIKit)
 import UIKit
-import MediaPlayer
 #endif
 
 private let playerLog = ViewModelLogger(category: "Player")
@@ -31,6 +31,15 @@ extension PlaybackViewModel {
         }
         isHandlingAudioInterruption = true
     }
+
+    /// `stop()` removes the interruption and route-change observers and `init` adds them only once, so every
+    /// playback start adds them again; an observer that is still installed stays as it is.
+    func installAudioSessionObservers() {
+        #if canImport(UIKit)
+        if audioSessionObserver == nil { setupAudioSessionObserver(center: audioSessionNotificationCenter) }
+        if routeChangeObserver == nil { setupRouteChangeObserver() }
+        #endif
+    }
 }
 
 // MARK: - Now Playing (lock screen + Dynamic Island)
@@ -40,7 +49,14 @@ extension PlaybackViewModel {
 
     func setupAudioSessionObserver(center: NotificationCenter = .default) {
         if let audioSessionObserver { audioSessionNotificationCenter.removeObserver(audioSessionObserver) }
+        // The route-change observer lives on the same center, so it moves with it.
+        let movesRouteObserver = routeChangeObserver != nil && audioSessionNotificationCenter !== center
+        if movesRouteObserver, let routeChangeObserver {
+            audioSessionNotificationCenter.removeObserver(routeChangeObserver)
+            self.routeChangeObserver = nil
+        }
         audioSessionNotificationCenter = center
+        if movesRouteObserver { setupRouteChangeObserver() }
         audioSessionObserver = center.addObserver(
             forName: AVAudioSession.interruptionNotification,
             object: AVAudioSession.sharedInstance(),
@@ -77,6 +93,8 @@ extension PlaybackViewModel {
                     }
                     self.isHandlingAudioInterruption = false
                     self.wasPlayingBeforeInterruption = false
+                    // Leaves the interrupted state on the lock screen whether or not playback resumes.
+                    self.updateNowPlayingPlayback()
                 }
             @unknown default:
                 break
@@ -88,7 +106,8 @@ extension PlaybackViewModel {
     /// a deliberate pause so stall recovery doesn't resume playback on the speaker.
     /// Needs a device check: the Simulator has no wired/Bluetooth route to remove.
     func setupRouteChangeObserver() {
-        routeChangeObserver = NotificationCenter.default.addObserver(
+        if let routeChangeObserver { audioSessionNotificationCenter.removeObserver(routeChangeObserver) }
+        routeChangeObserver = audioSessionNotificationCenter.addObserver(
             forName: AVAudioSession.routeChangeNotification,
             object: AVAudioSession.sharedInstance(),
             queue: .main
@@ -104,6 +123,54 @@ extension PlaybackViewModel {
         }
     }
 
+    /// Adds the thumbnail to `nowPlayingInfoCache`; the caller publishes it.
+    func updateNowPlayingArtwork(for video: Video) {
+        // Artwork — capture the current image by value so the MPMediaItemArtwork closure
+        // never captures self. MediaPlayer calls the closure on its private serial queue;
+        // capturing self (a @MainActor-isolated type) causes Swift 6 to assert actor
+        // isolation via dispatch_assert_queue and throw EXC_BREAKPOINT (fix238).
+        // OfflineLibraryStore saves the remote thumbnail URL, not image bytes (OQ-0019).
+        // Clear the identity too, so an earlier online fetch cannot publish artwork after this local start.
+        if video.isDownloaded {
+            cachedArtwork = nil
+            cachedArtworkVideoID = nil
+        }
+        guard !video.isDownloaded, let thumbURL = video.thumbnailURL else { return }
+        let snapshot: UIImage = cachedArtwork ?? UIImage()
+        nowPlayingInfoCache[MPMediaItemPropertyArtwork] = MPMediaItemArtwork(
+            boundsSize: CGSize(width: 600, height: 600),
+            requestHandler: makeNonisolatedArtworkProvider(image: snapshot))
+
+        // Kick off fetch only when the video changes to avoid redundant network hits.
+        guard cachedArtworkVideoID != video.id else { return }
+        cachedArtworkVideoID = video.id
+        cachedArtwork = nil
+        Task { [weak self, url = thumbURL, videoID = video.id] in
+            guard let (data, _) = try? await URLSession.shared.data(from: url),
+                let image = UIImage(data: data)
+            else { return }
+            await MainActor.run { [weak self] in
+                guard let self, self.cachedArtworkVideoID == videoID else { return }
+                self.cachedArtwork = image
+                // Update the artwork key in the cache with the real image. Use the
+                // nonisolated factory so MediaPlayer can call the closure from its
+                // internal background queue without hitting the Swift 6 actor-isolation
+                // assertion (same fix as the initial artwork registration above).
+                self.nowPlayingInfoCache[MPMediaItemPropertyArtwork] =
+                    MPMediaItemArtwork(
+                        boundsSize: image.size,
+                        requestHandler: makeNonisolatedArtworkProvider(image: image))
+                self.setNowPlayingInfo(self.nowPlayingInfoCache)
+            }
+        }
+    }
+}
+#endif
+
+// MARK: - Now Playing info (every platform with MediaPlayer, so the package tests cover it)
+
+extension PlaybackViewModel {
+
     func setupRemoteCommandCenter() {
         let center = MPRemoteCommandCenter.shared()
         center.nextTrackCommand.isEnabled = hasNext
@@ -112,7 +179,7 @@ extension PlaybackViewModel {
         center.skipBackwardCommand.preferredIntervals = [10]
         // Installing replaces the handlers of whichever player owned them (this one included), so calling this
         // again (early in loadAsync and at readyToPlay) never accumulates duplicates.
-        RemoteCommandRegistry.shared.install(owner: remoteCommandOwner) {
+        remoteCommands.install(owner: remoteCommandOwner) {
             [
                 Self.register(center.playCommand) { [weak self] _ in
                     Task { @MainActor [weak self] in
@@ -168,14 +235,6 @@ extension PlaybackViewModel {
         if !nowPlayingInfoCache.isEmpty { setNowPlayingInfo(nowPlayingInfoCache) }
     }
 
-    /// Only the player whose handlers are installed shows on the lock screen; the others keep their cache.
-    var ownsLockScreen: Bool { RemoteCommandRegistry.shared.owner == remoteCommandOwner }
-
-    /// Removes this player's lock-screen handlers; another player's handlers stay.
-    nonisolated func releaseRemoteCommands() {
-        RemoteCommandRegistry.shared.release(owner: remoteCommandOwner)
-    }
-
     // Nonisolated: MediaPlayer calls handlers off the main actor; each one hops to it with a Task.
     nonisolated private static func register(
         _ command: MPRemoteCommand,
@@ -185,6 +244,30 @@ extension PlaybackViewModel {
         return RemoteCommandRegistration { command.removeTarget(target) }
     }
 
+    /// Only the player whose handlers are installed shows on the lock screen; the others keep their cache.
+    var ownsLockScreen: Bool { remoteCommands.owner == remoteCommandOwner }
+
+    /// Removes this player's lock-screen handlers; another player's handlers stay.
+    nonisolated func releaseRemoteCommands() {
+        remoteCommands.release(owner: remoteCommandOwner)
+    }
+
+    /// The position the player is heading to: a seek in flight counts as already there. Otherwise the item's own
+    /// playhead (`currentTime` lags it by up to one tick), except while a stream switch holds `currentTime`.
+    var nowPlayingElapsed: TimeInterval {
+        if let pendingSeek, pendingSeek.item === player.currentItem { return pendingSeek.target }
+        if !isQualityChangePending, !isSwappingItem, let item = player.currentItem, item.status == .readyToPlay {
+            let playhead = item.currentTime().seconds
+            if playhead.isFinite { return playhead }
+        }
+        return currentTime
+    }
+
+    var nowPlayingRate: Double {
+        NowPlayingInfo.rate(
+            isPlaying: isPlaying, isAdvancing: player.timeControlStatus == .playing, playerRate: player.rate)
+    }
+
     func updateNowPlayingInfo() {
         let video = playerInfo?.video ?? currentVideo
         guard let video else {
@@ -192,60 +275,11 @@ extension PlaybackViewModel {
             setNowPlayingInfo(nil)
             return
         }
-        var info: [String: Any] = [
-            MPMediaItemPropertyTitle: video.title,
-            MPMediaItemPropertyArtist: video.channelTitle,
-            MPNowPlayingInfoPropertyMediaType: NSNumber(value: MPNowPlayingInfoMediaType.video.rawValue),
-            MPNowPlayingInfoPropertyIsLiveStream: NSNumber(value: video.isLive),
-            MPNowPlayingInfoPropertyElapsedPlaybackTime: NSNumber(value: currentTime),
-            MPNowPlayingInfoPropertyPlaybackRate: NSNumber(value: isPlaying ? Double(player.rate) : 0.0),
-        ]
-        if duration > 0 {
-            info[MPMediaItemPropertyPlaybackDuration] = NSNumber(value: duration)
-        }
-        nowPlayingInfoCache = info
-
-        // Artwork — capture the current image by value so the MPMediaItemArtwork closure
-        // never captures self. MediaPlayer calls the closure on its private serial queue;
-        // capturing self (a @MainActor-isolated type) causes Swift 6 to assert actor
-        // isolation via dispatch_assert_queue and throw EXC_BREAKPOINT (fix238).
-        // OfflineLibraryStore saves the remote thumbnail URL, not image bytes (OQ-0019).
-        // Clear the identity too, so an earlier online fetch cannot publish artwork after this local start.
-        if video.isDownloaded {
-            cachedArtwork = nil
-            cachedArtworkVideoID = nil
-        }
-        if !video.isDownloaded, let thumbURL = video.thumbnailURL {
-            let snapshot: UIImage = cachedArtwork ?? UIImage()
-            let artwork = MPMediaItemArtwork(
-                boundsSize: CGSize(width: 600, height: 600),
-                requestHandler: makeNonisolatedArtworkProvider(image: snapshot))
-            nowPlayingInfoCache[MPMediaItemPropertyArtwork] = artwork
-
-            // Kick off fetch only when the video changes to avoid redundant network hits.
-            if cachedArtworkVideoID != video.id {
-                cachedArtworkVideoID = video.id
-                cachedArtwork = nil
-                Task { [weak self, url = thumbURL, videoID = video.id] in
-                    guard let (data, _) = try? await URLSession.shared.data(from: url),
-                        let image = UIImage(data: data)
-                    else { return }
-                    await MainActor.run { [weak self] in
-                        guard let self, self.cachedArtworkVideoID == videoID else { return }
-                        self.cachedArtwork = image
-                        // Update the artwork key in the cache with the real image. Use the
-                        // nonisolated factory so MediaPlayer can call the closure from its
-                        // internal background queue without hitting the Swift 6 actor-isolation
-                        // assertion (same fix as the initial artwork registration above).
-                        self.nowPlayingInfoCache[MPMediaItemPropertyArtwork] =
-                            MPMediaItemArtwork(
-                                boundsSize: image.size,
-                                requestHandler: makeNonisolatedArtworkProvider(image: image))
-                        self.setNowPlayingInfo(self.nowPlayingInfoCache)
-                    }
-                }
-            }
-        }
+        nowPlayingInfoCache = NowPlayingInfo.metadata(
+            video: video, elapsed: nowPlayingElapsed, rate: nowPlayingRate, itemDuration: duration, chapters: chapters)
+        #if canImport(UIKit)
+        updateNowPlayingArtwork(for: video)
+        #endif
 
         // Update next/previous button enabled state.
         if ownsLockScreen {
@@ -257,30 +291,66 @@ extension PlaybackViewModel {
         setNowPlayingInfo(nowPlayingInfoCache)
     }
 
+    /// Publishes position, rate, duration and chapter after a play, pause, seek or stream switch. Does nothing once
+    /// the info is cleared (stop), so no entry without a title comes back.
     func updateNowPlayingPlayback() {
-        nowPlayingInfoCache[MPNowPlayingInfoPropertyElapsedPlaybackTime] = NSNumber(value: currentTime)
-        nowPlayingInfoCache[MPNowPlayingInfoPropertyPlaybackRate] = NSNumber(
-            value: isPlaying ? Double(player.rate) : 0.0)
+        guard !nowPlayingInfoCache.isEmpty else { return }
+        let elapsed = nowPlayingElapsed
+        NowPlayingInfo.setPosition(elapsed: elapsed, rate: nowPlayingRate, in: &nowPlayingInfoCache)
+        if let video = playerInfo?.video ?? currentVideo {
+            nowPlayingInfoCache[MPMediaItemPropertyPlaybackDuration] = NowPlayingInfo.duration(
+                itemDuration: duration, video: video
+            ).map { NSNumber(value: $0) }
+        }
+        NowPlayingInfo.setChapter(in: chapters, at: elapsed, in: &nowPlayingInfoCache)
         setNowPlayingInfo(nowPlayingInfoCache)
     }
 
+    /// The player's rate changed (playback started, a stall, a stream switch, a speed change): publish it only when
+    /// it differs from what the lock screen has, so our own play/pause echoes cost no second write.
+    func syncNowPlayingRate() {
+        guard !nowPlayingInfoCache.isEmpty, NowPlayingInfo.publishedRate(in: nowPlayingInfoCache) != nowPlayingRate
+        else { return }
+        updateNowPlayingPlayback()
+    }
+
+    /// AVPlayer reported the item's length: it replaces the one from the video's metadata.
+    func nowPlayingDurationDidChange() {
+        guard !nowPlayingInfoCache.isEmpty, let video = playerInfo?.video ?? currentVideo,
+            NowPlayingInfo.duration(itemDuration: duration, video: video)
+                != NowPlayingInfo.publishedDuration(in: nowPlayingInfoCache)
+        else { return }
+        updateNowPlayingPlayback()
+    }
+
+    /// Called on every time tick: publishes only when playback entered another chapter.
+    func nowPlayingTimeDidChange() {
+        guard !chapters.isEmpty, !nowPlayingInfoCache.isEmpty else { return }
+        let index = NowPlayingInfo.chapter(in: chapters, at: currentTime)?.index
+        guard index != NowPlayingInfo.publishedChapterNumber(in: nowPlayingInfoCache) else { return }
+        updateNowPlayingPlayback()
+    }
+
     func clearNowPlayingInfo() {
+        #if canImport(UIKit)
         cachedArtwork = nil
         cachedArtworkVideoID = nil
+        #endif
         nowPlayingInfoCache = [:]
         setNowPlayingInfo(nil)
     }
 
-    /// Writes to `MPNowPlayingInfoCenter` directly on `@MainActor` (= main thread).
+    /// Writes to the info center directly on `@MainActor` (= main thread).
     /// Do NOT use DispatchQueue.main.async here — dispatching async from @MainActor
     /// creates a new GCD block that may lack the proper queue-specific context that
     /// MediaPlayer's internal accessQueue asserts, causing EXC_BREAKPOINT.
-    /// Since every caller is already @MainActor-isolated this call is always
-    /// synchronous on the main thread.
     /// The shared center is written only by the lock-screen owner, so stopping another player keeps it.
+    /// `playbackState` is separate from the dictionary: without it the system shows a paused glyph and does not
+    /// move the progress bar, and macOS shows no Now Playing widget.
     private func setNowPlayingInfo(_ info: [String: Any]?) {
         guard ownsLockScreen else { return }
-        MPNowPlayingInfoCenter.default().nowPlayingInfo = info
+        nowPlayingCenter.nowPlayingInfo = info
+        nowPlayingCenter.playbackState = NowPlayingInfo.playbackState(
+            hasInfo: info != nil, isPlaying: isPlaying, isInterrupted: isHandlingAudioInterruption)
     }
 }
-#endif

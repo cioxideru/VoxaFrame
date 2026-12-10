@@ -138,10 +138,15 @@ extension PlaybackViewModel {
         error = nil
         wasPlayingBeforeSuspend = false
         observePlaybackEndAndStalls(for: parkedItem)
+        // stop() invalidated the rate observer; without it isPlaying and the lock-screen rate stop following the player.
+        setupRateObserver()
+        installAudioSessionObservers()
         #if canImport(UIKit)
-        setupRemoteCommandCenter()
         UIApplication.shared.isIdleTimerDisabled = true
         #endif
+        setupRemoteCommandCenter()
+        // stop() cleared the lock-screen info; publish it again for the reused item.
+        updateNowPlayingInfo()
         requestAudioPlayback()
         return true
     }
@@ -329,10 +334,10 @@ extension PlaybackViewModel {
         isLoading = false
         #if canImport(UIKit)
         UIApplication.shared.isIdleTimerDisabled = false
+        #endif
         updateNowPlayingPlayback()
         // Deregister so a suspended VM never handles lock screen Play; another VM's handlers stay.
         releaseRemoteCommands()
-        #endif
     }
 
     /// Resumes playback after a `suspend()`. If the player has no current item
@@ -345,10 +350,8 @@ extension PlaybackViewModel {
         }
         playerLog.notice("[resume] resume() called — currentVideo=\(self.currentVideo?.id ?? "nil")")
         wasPlayingBeforeSuspend = false
-        #if canImport(UIKit)
         // Re-register lock screen commands (removed in suspend()).
         setupRemoteCommandCenter()
-        #endif
         // Re-establish the rate KVO observer (invalidated in suspend()) so isPlaying
         // stays in sync with the player again for this resumed session.
         setupRateObserver()
@@ -356,8 +359,8 @@ extension PlaybackViewModel {
         showControls()
         #if canImport(UIKit)
         UIApplication.shared.isIdleTimerDisabled = true
-        updateNowPlayingPlayback()
         #endif
+        updateNowPlayingPlayback()
     }
 
     // MARK: - Cleanup
@@ -435,11 +438,11 @@ extension PlaybackViewModel {
         rateObserver = nil
         #if canImport(UIKit)
         UIApplication.shared.isIdleTimerDisabled = false
+        #endif
         clearNowPlayingInfo()
         releaseRemoteCommands()
-        #endif
         if let audioSessionObserver { audioSessionNotificationCenter.removeObserver(audioSessionObserver) }
-        if let routeChangeObserver { NotificationCenter.default.removeObserver(routeChangeObserver) }
+        if let routeChangeObserver { audioSessionNotificationCenter.removeObserver(routeChangeObserver) }
         audioSessionObserver = nil
         routeChangeObserver = nil
         if isShortsPlayer {
@@ -656,9 +659,7 @@ extension PlaybackViewModel {
             // state. Without this call the next/prev buttons only appear if hasNext was
             // already true during phase-1 (playlist videos); for home-feed autoplay the
             // buttons are permanently missing.
-            #if canImport(UIKit)
             updateNowPlayingInfo()
-            #endif
 
         }  // end of non-inject related-videos branch
     }

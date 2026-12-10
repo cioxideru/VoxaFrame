@@ -39,6 +39,8 @@ public final class PlaybackViewModel {
     @ObservationIgnored var offlineMedia: any OfflineMediaPreparing = OfflineMediaPreparer()
     /// Identifies this player's handlers in `RemoteCommandRegistry`.
     nonisolated let remoteCommandOwner = UUID()
+    /// The process-wide lock-screen command owner; tests pass their own so parallel suites do not compete.
+    nonisolated let remoteCommands: RemoteCommandRegistry
     /// Saved watch positions that streamed and downloaded playback resume from.
     @ObservationIgnored var videoStates: VideoStateStore = .shared
     /// The player's per-video translation toggle: `nil` follows Settings, `true` translates even
@@ -99,8 +101,8 @@ public final class PlaybackViewModel {
     /// loop/queue/recommendation autoplay (used by `ShortsPlayerView`).
     /// Cleared by `stop()`; the presenting view installs it again on appearance.
     var onPlaybackEnd: (@MainActor () -> Void)?
-    public internal(set) var currentTime: TimeInterval = 0
-    public internal(set) var duration: TimeInterval = 0
+    public internal(set) var currentTime: TimeInterval = 0 { didSet { nowPlayingTimeDidChange() } }
+    public internal(set) var duration: TimeInterval = 0 { didSet { nowPlayingDurationDidChange() } }
     /// The loaded part of the current item around the playhead, as a part of the timeline (PLAN-0051).
     /// Set by `refreshBufferedSpan()` only; `nil` for a live stream or while nothing around the playhead is loaded.
     public internal(set) var bufferedSpan: ClosedRange<Double>?
@@ -152,7 +154,7 @@ public final class PlaybackViewModel {
     /// Short message displayed by `ToastModifier` in the player; cleared automatically after 2 s.
     public var toastMessage: String? = nil
     public internal(set) var relatedVideos: [Video] = []
-    public internal(set) var chapters: [Chapter] = []
+    public internal(set) var chapters: [Chapter] = [] { didSet { updateNowPlayingPlayback() } }
     public internal(set) var hasPrevious: Bool = false
     public internal(set) var hasNext: Bool = false
     /// The last stream URL handed to AVPlayer (primary or fallback), shown in
@@ -494,6 +496,7 @@ public final class PlaybackViewModel {
     // read-modify-write while MediaPlayer is processing on its accessQueue
     // causes EXC_BREAKPOINT. Mirror the dict locally instead.
     @ObservationIgnored var nowPlayingInfoCache: [String: Any] = [:]
+    @ObservationIgnored var nowPlayingCenter: any NowPlayingInfoPublishing = NowPlayingInfo.systemCenter()
     // Cached thumbnail is read and replaced on MainActor; MediaPlayer receives an immutable image snapshot.
     #if canImport(UIKit)
     var cachedArtwork: UIImage?
@@ -512,13 +515,27 @@ public final class PlaybackViewModel {
 
     let isShortsPlayer: Bool
 
-    public init(
+    public convenience init(
         api: InnerTubeAPI = InnerTubeAPI(),
         sponsorBlock: SponsorBlockService = SponsorBlockService(),
         deArrow: DeArrowService = DeArrowService(),
         settings: AppSettings = AppSettings(),
         isShortsPlayer: Bool = false
     ) {
+        self.init(
+            api: api, sponsorBlock: sponsorBlock, deArrow: deArrow, settings: settings, isShortsPlayer: isShortsPlayer,
+            remoteCommands: .shared)
+    }
+
+    init(
+        api: InnerTubeAPI = InnerTubeAPI(),
+        sponsorBlock: SponsorBlockService = SponsorBlockService(),
+        deArrow: DeArrowService = DeArrowService(),
+        settings: AppSettings = AppSettings(),
+        isShortsPlayer: Bool = false,
+        remoteCommands: RemoteCommandRegistry
+    ) {
+        self.remoteCommands = remoteCommands
         let player = AVPlayer()
         self.player = player
         self.api = api
@@ -584,10 +601,8 @@ public final class PlaybackViewModel {
         airPlayObserver?.invalidate()
         bufferedRangeObservers.forEach { $0.invalidate() }
         if let obs = audioSessionObserver { audioSessionNotificationCenter.removeObserver(obs) }
-        if let obs = routeChangeObserver { NotificationCenter.default.removeObserver(obs) }
-        #if canImport(UIKit)
+        if let obs = routeChangeObserver { audioSessionNotificationCenter.removeObserver(obs) }
         releaseRemoteCommands()
-        #endif
     }
 
     // MARK: - Load video
@@ -608,7 +623,10 @@ public final class PlaybackViewModel {
 // MARK: - Delegate conformances
 
 extension PlaybackViewModel: SponsorBlockDelegate {
-    public func snapCurrentTime(to seconds: Double) { currentTime = seconds }
+    public func snapCurrentTime(to seconds: Double) {
+        currentTime = seconds
+        updateNowPlayingPlayback()
+    }
 }
 
 extension PlaybackViewModel: QualityContext {}

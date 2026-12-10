@@ -106,30 +106,33 @@ extension PlaybackViewModel {
     }
 
     func updateInitialItemDuration(_ item: AVPlayerItem) {
+        adoptItemDuration(item, source: "AVPlayerItem")
+    }
+
+    /// The item's own length replaces the one from the video's metadata (set when loading starts) as soon as it is
+    /// known. Some HLS items report an invalid duration at readyToPlay and deliver it later via KVO (#183), so then
+    /// the first valid value is awaited, whatever stand-in `duration` holds meanwhile.
+    func adoptItemDuration(_ item: AVPlayerItem, source: String) {
         let itemDur = item.duration.seconds
         if itemDur.isFinite && itemDur > 0 {
-            let prevDur = self.duration
-            self.duration = itemDur
+            let prevDur = duration
+            duration = itemDur
             playerLog.notice(
-                "[duration] updated from AVPlayerItem: \(String(format: "%.1f", itemDur))s (was \(String(format: "%.1f", prevDur))s from metadata)"
+                "[duration] updated from \(source): \(String(format: "%.1f", itemDur))s (was \(String(format: "%.1f", prevDur))s)"
             )
-        } else if self.duration == 0 {
-            // Some HLS streams report .invalid duration at readyToPlay and
-            // deliver it later via KVO once playlist segments are parsed.
-            // Watch for the first valid value so the scrubber is not
-            // permanently greyed out (#183).
-            self.durationObserverTask?.cancel()
-            self.durationObserverTask = Task { [weak self, weak item] in
-                guard let item else { return }
-                for await seconds in item.firstValidDurationStream {
-                    guard let self, !Task.isCancelled, self.player.currentItem === item else { return }
-                    let prev = self.duration
-                    self.duration = seconds
-                    playerLog.notice(
-                        "[duration] deferred KVO update: \(String(format: "%.1f", seconds))s (was \(String(format: "%.1f", prev))s)"
-                    )
-                    break
-                }
+            return
+        }
+        durationObserverTask?.cancel()
+        durationObserverTask = Task { [weak self, weak item] in
+            guard let item else { return }
+            for await seconds in item.firstValidDurationStream {
+                guard let self, !Task.isCancelled, self.player.currentItem === item else { return }
+                let prev = self.duration
+                self.duration = seconds
+                playerLog.notice(
+                    "[duration] deferred KVO update (\(source)): \(String(format: "%.1f", seconds))s (was \(String(format: "%.1f", prev))s)"
+                )
+                break
             }
         }
     }

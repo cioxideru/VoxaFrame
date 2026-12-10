@@ -31,9 +31,7 @@ extension PlaybackViewModel {
             seek(to: 0)
             requestAudioPlayback()
             showControls()
-            #if canImport(UIKit)
             updateNowPlayingPlayback()
-            #endif
             return
         }
         if isPlaying {
@@ -43,9 +41,7 @@ extension PlaybackViewModel {
             requestAudioPlayback()
         }
         showControls()
-        #if canImport(UIKit)
         updateNowPlayingPlayback()
-        #endif
     }
 
     /// Stops everything that could restart playback after a pause, whoever paused the player: our own
@@ -136,6 +132,7 @@ extension PlaybackViewModel {
         currentTime = time
         confirmMediaServicesResumePosition()
         refreshBufferedSpan()
+        updateNowPlayingPlayback()
     }
 
     /// Rapid presses add up: while a seek is in flight the next one starts from its target, not from the

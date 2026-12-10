@@ -39,10 +39,10 @@ extension PlaybackViewModel {
                 logLocalPlaybackStep("item installed")
                 observePlaybackEndAndStalls(for: item)
                 #if canImport(UIKit)
-                setupRemoteCommandCenter()
                 UIApplication.shared.isIdleTimerDisabled = true
-                updateNowPlayingInfo()
                 #endif
+                setupRemoteCommandCenter()
+                updateNowPlayingInfo()
                 resumePreparedItem()
             } catch {
                 guard let self, !Task.isCancelled, currentVideo?.hasSamePlaybackSource(as: video) == true else {
@@ -55,11 +55,9 @@ extension PlaybackViewModel {
         startOfflineSponsorLookupIfNeeded()
         // Queue availability must not delay local item preparation or use pre-activation context.
         await updateNextAvailability(for: video)
-        #if canImport(UIKit)
         if !Task.isCancelled, parkedVideoId == nil, currentVideo?.hasSamePlaybackSource(as: video) == true {
             updateNowPlayingInfo()
         }
-        #endif
         // A local request never falls through to a remote stream, even if its file is gone.
         return true
     }

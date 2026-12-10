@@ -82,9 +82,7 @@ extension PlaybackViewModel {
         isPlaying = playing
         if !playing { cancelStallRecovery() }
         if playing { player.rate = Float(settings.playbackSpeed) } else { player.pause() }
-        #if canImport(UIKit)
         updateNowPlayingPlayback()
-        #endif
     }
 
     /// Whether this video is being translated (or waiting for Yandex) right now.

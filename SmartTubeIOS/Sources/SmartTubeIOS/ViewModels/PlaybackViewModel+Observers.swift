@@ -81,6 +81,7 @@ extension PlaybackViewModel {
     /// A pause from outside our controls while a stall recovery waits (the rate is already 0, so the rate
     /// observer sees nothing): keep it paused instead of letting the recovery restart playback.
     func handleTimeControlStatusChange(_ newStatus: AVPlayer.TimeControlStatus) {
+        syncNowPlayingRate()
         guard player.timeControlStatus == newStatus, newStatus == .paused, player.rate == 0,
             stallRecoveryTask != nil
         else { return }
@@ -93,9 +94,7 @@ extension PlaybackViewModel {
         if mediaServicesResetCausedPause() { return }
         settlePause()
         voiceOver.sync()
-        #if canImport(UIKit)
         updateNowPlayingPlayback()
-        #endif
     }
 
     /// A rate drop to 0 is a stall only while the player waits for data. A `.paused` player was paused on
@@ -109,6 +108,7 @@ extension PlaybackViewModel {
         // KVO delivery hops to MainActor. A deliberate pause may already have
         // been followed by resume while this event was waiting to be handled.
         guard player.rate == newRate else { return }
+        syncNowPlayingRate()
         // AVPlayer can recover before our delayed nudge, including when voice-over attaches.
         // Deliberate holds cancel recovery, so only the outstanding stall may resume the UI state.
         if newRate > 0, !isPlaying, stallRecoveryTask != nil,
@@ -116,9 +116,7 @@ extension PlaybackViewModel {
         {
             cancelStallRecovery()
             isPlaying = true
-            #if canImport(UIKit)
             updateNowPlayingPlayback()
-            #endif
         } else if newRate > 0, !isPlaying, stallRecoveryTask == nil, player.currentItem != nil, !videoEnded,
             !isSwappingItem, !isQualityChangePending, canResumeInAudioSession
         {
@@ -127,9 +125,7 @@ extension PlaybackViewModel {
             playbackDemand.resume()
             isPlaying = true
             voiceOver.sync()
-            #if canImport(UIKit)
             updateNowPlayingPlayback()
-            #endif
         }
         // Ignore rate changes that we ourselves triggered (load/pause/resume/stop)
         // by only acting when the player goes silent unexpectedly while we
@@ -164,9 +160,7 @@ extension PlaybackViewModel {
             playerLog.error(
                 "[stall] rateObserver at t=\(Int(self.currentTime))s stall#\(self.stallCount) video=\(self.currentVideo?.id ?? "unknown") duration=\(Int(self.duration))s"
             )
-            #if canImport(UIKit)
             self.updateNowPlayingPlayback()
-            #endif
             // Stall recovery: mirror the AVPlayerItemPlaybackStalled path (#193). The recovery waits while the
             // network path is down or data still arrives, then nudges the pipeline with a seek in place.
             // Capped at PlaybackTuning.maxStallRecoveryAttempts per stall sequence, same as the
@@ -344,9 +338,7 @@ extension PlaybackViewModel {
         guard isPlaying else { return }
         isPlaying = false
         player.pause()
-        #if canImport(UIKit)
         updateNowPlayingPlayback()
-        #endif
     }
 
     #if canImport(UIKit)
