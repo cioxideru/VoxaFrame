@@ -357,20 +357,31 @@ struct ChannelWatchProgressTests {
         await api.setSAPISID("sapisid-a")
         #expect(await api.sapisid == "sapisid-b")
 
-        // A late token from an earlier session: no signature, no History.
+        // A late token from an earlier session is ignored as well.
         await api.setAuthToken("token-a")
-        try ChannelRoutingURLProtocol.reset(
-            channel: ChannelFixtures.channelVideosPage([ChannelFixtures.lockup(id: "v")]),
-            history: ChannelFixtures.historyPage([(id: "v", percent: 40)]))
-        let videos = try await api.fetchChannelVideos(channelId: "UCchannel").videos
-        #expect(videos.first?.watchProgress == nil)
-        #expect(ChannelRoutingURLProtocol.requests().allSatisfy { $0.headers["Authorization"] == nil })
-        #expect(ChannelRoutingURLProtocol.requests().allSatisfy { $0.host == "www.youtube.com" })
+        #expect(await api.authToken == "token-b")
 
         // After sign-out a late SAPISID is ignored too.
         await publisher.publish(token: nil, sapisid: nil, sessionID: 3).value
         await api.setSAPISID("sapisid-b")
         #expect(await api.hasSAPISID == false)
+    }
+
+    @Test("after a published sign-out, a late token update stays out and TV requests go unauthenticated")
+    func lateTokenAfterSignOutIsIgnored() async throws {
+        let api = makeAPI()
+        let publisher = await AuthSessionPublisher(api: api)
+        await publisher.publish(token: "old-token", sapisid: "old-sapisid", sessionID: 1).value
+        await publisher.publish(token: nil, sapisid: nil, sessionID: 2).value
+
+        // What a delayed view-model update from the earlier session does.
+        await api.setAuthToken("old-token")
+        #expect(await api.authToken == nil)
+
+        try ChannelRoutingURLProtocol.reset(channel: [:], history: ChannelFixtures.historyPage([]))
+        _ = try await api.fetchHistory()
+        let request = try #require(ChannelRoutingURLProtocol.requests().first)
+        #expect(request.headers["Authorization"] == nil)
     }
 
     @Test("a signed-in session published without a SAPISID may adopt a recovered one")

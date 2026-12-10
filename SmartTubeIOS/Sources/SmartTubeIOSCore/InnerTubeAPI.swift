@@ -320,10 +320,14 @@ public actor InnerTubeAPI {
 
     // MARK: - Auth
 
-    /// Feeds set the token right before they load, so this stays unconditional. A token that differs from the one
-    /// `setSession` published turns off what depends on the published session: SAPISIDHASH signing and the History
-    /// progress of channel pages (`isOnPublishedSession`).
+    /// Once `setSession` has published the session, only the published token is accepted here (a no-op): any other
+    /// value is a late update from an earlier session and is ignored, so it cannot bring back authenticated requests
+    /// after a sign-out or another account's token (PLAN-0058). Token changes then go through `setSession`.
     public func setAuthToken(_ token: String?) {
+        if let publishedSession, token != publishedSession.token {
+            tubeLog.notice("setAuthToken: ignored, the published session holds another token")
+            return
+        }
         applyAuthToken(token)
     }
 
@@ -372,7 +376,8 @@ public actor InnerTubeAPI {
         applySAPISID(published.sapisid)
     }
 
-    /// True while signed in with the token of the published session (or with no publisher, as in tests).
+    /// True while signed in with the token of the published session (or with no publisher, as in tests). With
+    /// `setAuthToken` guarded this always holds once published; kept as a second check for signing and History.
     var isOnPublishedSession: Bool {
         guard let authToken else { return false }
         return publishedSession.map { $0.token == authToken } ?? true
