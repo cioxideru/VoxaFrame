@@ -69,7 +69,14 @@ extension PlaybackViewModel {
         }
     }
 
-    func handlePlayerRateChange(_ newRate: Float) {
+    /// A rate drop to 0 is a stall only while the player waits for data. A `.paused` player was paused on
+    /// purpose, possibly by controls outside the app (the Picture-in-Picture window, the system player).
+    nonisolated static func rateDropIsStall(_ status: AVPlayer.TimeControlStatus) -> Bool {
+        status == .waitingToPlayAtSpecifiedRate
+    }
+
+    /// `timeControlStatus` is the player's own unless a test passes one: the Simulator cannot stall a stream.
+    func handlePlayerRateChange(_ newRate: Float, timeControlStatus: AVPlayer.TimeControlStatus? = nil) {
         // KVO delivery hops to MainActor. A deliberate pause may already have
         // been followed by resume while this event was waiting to be handled.
         guard player.rate == newRate else { return }
@@ -80,6 +87,17 @@ extension PlaybackViewModel {
         {
             cancelStallRecovery()
             isPlaying = true
+            #if canImport(UIKit)
+            updateNowPlayingPlayback()
+            #endif
+        } else if newRate > 0, !isPlaying, stallRecoveryTask == nil, player.currentItem != nil, !videoEnded,
+            !isSwappingItem, !isQualityChangePending, canResumeInAudioSession
+        {
+            // Play from controls outside the app (the Picture-in-Picture window) bypasses our transport.
+            playerLog.notice("[rateObserver] playback started outside our controls — syncing isPlaying=true")
+            playbackDemand.resume()
+            isPlaying = true
+            voiceOver.sync()
             #if canImport(UIKit)
             updateNowPlayingPlayback()
             #endif
@@ -102,6 +120,17 @@ extension PlaybackViewModel {
             && !nearEnd
         if playerWentSilent {
             self.isPlaying = false
+            guard Self.rateDropIsStall(timeControlStatus ?? player.timeControlStatus) else {
+                // A pause from outside our controls: keep it, don't seek back and restart.
+                playerLog.notice("[rateObserver] paused outside our controls — syncing isPlaying=false")
+                playbackDemand.pause()
+                cancelStallRecovery()
+                voiceOver.sync()
+                #if canImport(UIKit)
+                updateNowPlayingPlayback()
+                #endif
+                return
+            }
             playerLog.notice("[rateObserver] player.rate→0 while isPlaying=true — syncing isPlaying=false")
             let stalledItem = self.player.currentItem
             self.registerStall(on: stalledItem)
