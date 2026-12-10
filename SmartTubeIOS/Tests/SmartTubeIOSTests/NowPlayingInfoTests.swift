@@ -28,6 +28,19 @@ private final class NowPlayingReadyItem: AVPlayerItem {
     override var status: AVPlayerItem.Status { .readyToPlay }
 }
 
+/// An HLS item whose length is unknown at readyToPlay and arrives later through KVO.
+private final class LateDurationItem: AVPlayerItem {
+    // Written only by the test on the main actor; KVO reads it synchronously inside that same write.
+    nonisolated(unsafe) private var reported = CMTime.invalid
+    override var duration: CMTime { reported }
+
+    func deliver(seconds: Double) {
+        willChangeValue(forKey: "duration")
+        reported = CMTime(seconds: seconds, preferredTimescale: 600)
+        didChangeValue(forKey: "duration")
+    }
+}
+
 // MARK: - The published dictionary
 
 struct NowPlayingInfoBuilderTests {
@@ -125,6 +138,20 @@ extension NowPlayingSuites {
             model.updateNowPlayingInfo()
             model.duration = 897.4
             #expect(center.duration == 897.4)
+        }
+
+        @Test func lateItemDurationReplacesTheMetadataLength() async {
+            let (model, center) = makeOwner()
+            defer { release(model) }
+            let item = LateDurationItem(url: URL(fileURLWithPath: "/nonexistent/late.m3u8"))
+            model.player.replaceCurrentItem(with: item)
+            model.duration = 900  // loading starts with the metadata length
+            model.updateNowPlayingInfo()
+            model.updateInitialItemDuration(item)
+            #expect(center.duration == 900)
+            item.deliver(seconds: 897.4)
+            #expect(await eventually { center.duration == 897.4 })
+            #expect(model.duration == 897.4)
         }
 
         @Test func completedSeekPublishesTheNewPosition() {

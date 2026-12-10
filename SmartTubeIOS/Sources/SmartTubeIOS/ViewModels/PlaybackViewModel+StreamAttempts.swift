@@ -362,28 +362,7 @@ extension PlaybackViewModel {
         guard !Task.isCancelled, ownsPlaybackAudioSession else { return }
         playerLog.notice("[benchmark] readyToPlay — \(label) — videoId=\(video.id) title=\(video.title)")
         playerLog.notice("✅ [\(label)] readyToPlay")
-        let itemDur = item.duration.seconds
-        if itemDur.isFinite && itemDur > 0 {
-            let prevDur = self.duration
-            self.duration = itemDur
-            playerLog.notice(
-                "[duration] updated from AVPlayerItem: \(String(format: "%.1f", itemDur))s (was \(String(format: "%.1f", prevDur))s from metadata)"
-            )
-        } else if self.duration == 0 {
-            durationObserverTask?.cancel()
-            durationObserverTask = Task { [weak self, weak item] in
-                guard let item else { return }
-                for await seconds in item.firstValidDurationStream {
-                    guard let self, !Task.isCancelled else { return }
-                    let prev = self.duration
-                    self.duration = seconds
-                    playerLog.notice(
-                        "[duration] deferred KVO update: \(String(format: "%.1f", seconds))s (was \(String(format: "%.1f", prev))s)"
-                    )
-                    break
-                }
-            }
-        }
+        adoptItemDuration(item, source: "AVPlayerItem")
         seekToSavedPositionIfNeeded()
         loadAudioTracks(from: item)
         needsQuickStartup = false
