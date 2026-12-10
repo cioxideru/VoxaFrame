@@ -36,6 +36,12 @@ public actor InnerTubeAPI {
     var sapisid: String?
     /// The last `setSession` revision applied.
     var sessionRevision = 0
+    /// The pair `setSession` published last; nil until it is first used. While set, the older single-value
+    /// setters cannot replace it (PLAN-0058).
+    var publishedSession: (token: String?, sapisid: String?)?
+    /// The sign-in session (`AuthService.sessionGeneration`) the published token belongs to. It changes on sign-in,
+    /// sign-out and a Brand Account switch, not on a token refresh.
+    var authSessionID = 0
     /// Progress from the account's History, filling channel videos that came without YouTube's own (PLAN-0058).
     var channelHistoryProgress = HistoryProgressCache()
     /// Selected Brand Account, sent as `X-Goog-Pageid` on authenticated requests.
@@ -314,39 +320,66 @@ public actor InnerTubeAPI {
 
     // MARK: - Auth
 
+    /// Feeds set the token right before they load, so this stays unconditional. A token that differs from the one
+    /// `setSession` published turns off what depends on the published session: SAPISIDHASH signing and the History
+    /// progress of channel pages (`isOnPublishedSession`).
     public func setAuthToken(_ token: String?) {
+        applyAuthToken(token)
+    }
+
+    /// Sets the YouTube.com SAPISID cookie value extracted via the OAuthLogin/MergeSession
+    /// flow. Used by postWebCreator to compute the SAPISIDHASH Authorization header.
+    /// Once `setSession` publishes the session, only a signed-in session published without a SAPISID may take one
+    /// (the player's recovery from web-view cookies); anything else is ignored.
+    public func setSAPISID(_ value: String?) {
+        if let publishedSession, value != publishedSession.sapisid {
+            guard publishedSession.token != nil, publishedSession.sapisid == nil, sapisid == nil, value != nil else {
+                tubeLog.notice("setSAPISID: ignored, the published session holds another value")
+                return
+            }
+        }
+        applySAPISID(value)
+    }
+
+    private func applyAuthToken(_ token: String?) {
         let msg = token != nil ? "token(\(token!.prefix(8))…)" : "nil"
         tubeLog.notice("setAuthToken: \(msg, privacy: .public)")
         if authToken == nil, token != nil { signInSession += 1 }
         self.authToken = token
     }
 
-    /// Sets the YouTube.com SAPISID cookie value extracted via the OAuthLogin/MergeSession
-    /// flow. Used by postWebCreator to compute the SAPISIDHASH Authorization header.
-    public func setSAPISID(_ value: String?) {
+    private func applySAPISID(_ value: String?) {
         let msg = value != nil ? "present" : "nil"
         tubeLog.notice("setSAPISID: \(msg, privacy: .public)")
         self.sapisid = value
     }
 
-    /// Publishes the account's OAuth token and web-session SAPISID together. `revision` grows with every change on
-    /// the caller's side; an older revision that arrives late (two hops scheduled out of order) is ignored, so a
-    /// launch cannot leave a signed-in token without its SAPISID or a signed-out API with a SAPISID (PLAN-0058).
-    /// A new sign-in or a sign-out drops the History progress cached for channel pages.
-    public func setSession(token: String?, sapisid: String?, revision: Int) {
+    /// Publishes the account's OAuth token and web-session SAPISID together, with the sign-in session they belong
+    /// to. `revision` grows with every publication on the caller's side (`AuthSessionPublisher`); an older revision
+    /// that arrives late is ignored, so a launch cannot leave a signed-in token without its SAPISID or a signed-out
+    /// API with one (PLAN-0058). A new session or a sign-out drops the History progress cached for channel pages.
+    public func setSession(token: String?, sapisid: String?, sessionID: Int, revision: Int) {
         guard revision > sessionRevision else {
             tubeLog.notice("setSession: stale revision \(revision, privacy: .public) ignored")
             return
         }
         sessionRevision = revision
-        let previousSession = signInSession
-        setAuthToken(token)
-        setSAPISID(token == nil ? nil : sapisid)
-        if token == nil || signInSession != previousSession { channelHistoryProgress.reset() }
+        let published = (token: token, sapisid: token == nil ? nil : sapisid)
+        publishedSession = published
+        if token == nil || sessionID != authSessionID { channelHistoryProgress.reset() }
+        authSessionID = sessionID
+        applyAuthToken(published.token)
+        applySAPISID(published.sapisid)
     }
 
-    /// The SAPISID a request may sign with: only while signed in.
-    var webSessionSAPISID: String? { authToken == nil ? nil : sapisid }
+    /// True while signed in with the token of the published session (or with no publisher, as in tests).
+    var isOnPublishedSession: Bool {
+        guard let authToken else { return false }
+        return publishedSession.map { $0.token == authToken } ?? true
+    }
+
+    /// The SAPISID a request may sign with: only while signed in on the published session.
+    var webSessionSAPISID: String? { isOnPublishedSession ? sapisid : nil }
 
     /// Returns whether the SAPISID cookie is currently set.
     /// Used by callers in other modules to avoid redundant recovery attempts.

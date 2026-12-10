@@ -16,6 +16,8 @@ struct AppEntry: App {
 
     // Declared without default values so that init() can build them from settingsStore.
     @State private var api: InnerTubeAPI
+    /// Publishes token, SAPISID and sign-in session to `api` as one ordered pair (PLAN-0058).
+    @State private var authSessionPublisher: AuthSessionPublisher
     @State private var authService: AuthService
     @State private var homeViewModel: HomeViewModel
     @State private var browseViewModel: BrowseViewModel
@@ -61,6 +63,7 @@ struct AppEntry: App {
         let homeViewModel = HomeViewModel(api: api)
         _homeViewModel = State(initialValue: homeViewModel)
         _api = State(initialValue: api)
+        _authSessionPublisher = State(initialValue: AuthSessionPublisher(api: api))
         _authService = State(initialValue: AuthService())
         let browseViewModel = BrowseViewModel(api: api)
         _browseViewModel = State(initialValue: browseViewModel)
@@ -110,6 +113,13 @@ struct AppEntry: App {
         authService.clearSession()
     }
 
+    /// Publishes the current token, SAPISID and sign-in session to the shared API as one pair (PLAN-0058).
+    @discardableResult
+    private func publishAuthSession() -> Task<Void, Never> {
+        authSessionPublisher.publish(
+            token: authService.accessToken, sapisid: authService.sapisid, sessionID: authService.sessionGeneration)
+    }
+
     var body: some Scene {
         #if os(macOS)
         WindowGroup {
@@ -125,15 +135,16 @@ struct AppEntry: App {
                 .environment(settingsStore)
                 .environment(\.innerTubeAPI, api)
                 .onChange(of: authService.accessToken, initial: true) { _, newToken in
+                    let publication = publishAuthSession()
                     Task {
-                        await api.setAuthToken(newToken)
+                        await publication.value
                         await browseViewModel.updateAuthToken(
                             newToken, reloadOnSignIn: browseViewModel.currentSection.type != .home)
                     }
                 }
-                .onChange(of: authService.sapisid, initial: true) { _, newSapisid in
-                    Task { await api.setSAPISID(newSapisid) }
-                }
+                .onChange(of: authService.sapisid, initial: true) { _, _ in publishAuthSession() }
+                // A Brand Account switch starts a new session without a new token.
+                .onChange(of: authService.sessionGeneration) { _, _ in publishAuthSession() }
                 .onChange(of: settingsStore.settings.enabledSections) { _, newSections in
                     browseViewModel.configureSections(newSections)
                 }
@@ -184,15 +195,16 @@ struct AppEntry: App {
                 .environment(settingsStore)
                 .environment(\.innerTubeAPI, api)
                 .onChange(of: authService.accessToken, initial: true) { _, newToken in
+                    let publication = publishAuthSession()
                     Task {
-                        await api.setAuthToken(newToken)
+                        await publication.value
                         await browseViewModel.updateAuthToken(
                             newToken, reloadOnSignIn: browseViewModel.currentSection.type != .home)
                     }
                 }
-                .onChange(of: authService.sapisid, initial: true) { _, newSapisid in
-                    Task { await api.setSAPISID(newSapisid) }
-                }
+                .onChange(of: authService.sapisid, initial: true) { _, _ in publishAuthSession() }
+                // A Brand Account switch starts a new session without a new token.
+                .onChange(of: authService.sessionGeneration) { _, _ in publishAuthSession() }
                 .onChange(of: settingsStore.settings.enabledSections) { _, newSections in
                     browseViewModel.configureSections(newSections)
                 }
@@ -242,8 +254,9 @@ struct AppEntry: App {
                         #if os(iOS)
                         playerStateStore.vm.updateAuthToken(newToken)
                         #endif
+                        let publication = publishAuthSession()
                         Task {
-                            await api.setAuthToken(newToken)
+                            await publication.value
                             await browseViewModel.updateAuthToken(
                                 newToken, reloadOnSignIn: browseViewModel.currentSection.type != .home)
                         }
@@ -252,8 +265,10 @@ struct AppEntry: App {
                         #if os(iOS)
                         playerStateStore.vm.updateSAPISID(newSapisid)
                         #endif
-                        Task { await api.setSAPISID(newSapisid) }
+                        publishAuthSession()
                     }
+                    // A Brand Account switch starts a new session without a new token.
+                    .onChange(of: authService.sessionGeneration) { _, _ in publishAuthSession() }
                     .onChange(of: settingsStore.settings.enabledSections) { _, newSections in
                         browseViewModel.configureSections(newSections)
                     }

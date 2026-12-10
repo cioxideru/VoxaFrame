@@ -8,8 +8,6 @@ struct SmartTubeApp: App {
     @State private var homeViewModel: HomeViewModel
     @State private var browseViewModel: BrowseViewModel
     @State private var settingsStore: SettingsStore
-    /// Grows with every token or SAPISID change, so the API applies only the newest pair (PLAN-0058).
-    @State private var authSessionRevision = 0
     /// Shared download service used by video cards. Lives at the app scope so
     /// the download task is not orphaned when a card view leaves the hierarchy
     /// (e.g. after a context menu dismiss). PlayerView creates its own isolated
@@ -45,16 +43,6 @@ struct SmartTubeApp: App {
         #endif
     }
 
-    /// Publishes the current token and SAPISID as one pair: separate hops could land out of order and leave a
-    /// signed-in token without its web session, or a SAPISID after sign-out.
-    private func publishAuthSession() {
-        authSessionRevision += 1
-        let revision = authSessionRevision
-        let token = authService.accessToken
-        let sapisid = authService.sapisid
-        Task { await api.setSession(token: token, sapisid: sapisid, revision: revision) }
-    }
-
     var body: some Scene {
         WindowGroup {
             let root = RootView()
@@ -69,14 +57,12 @@ struct SmartTubeApp: App {
                 .environment(settingsStore)
                 .environment(\.innerTubeAPI, api)
                 .onChange(of: authService.accessToken, initial: true) { _, newToken in
-                    publishAuthSession()
                     Task {
+                        await api.setAuthToken(newToken)
                         await browseViewModel.updateAuthToken(
                             newToken, reloadOnSignIn: browseViewModel.currentSection.type != .home)
                     }
                 }
-                // Channel pages sign their WEB requests with the SAPISID, so it is published with the token.
-                .onChange(of: authService.sapisid) { _, _ in publishAuthSession() }
                 .onChange(of: settingsStore.settings.enabledSections) { _, newSections in
                     browseViewModel.configureSections(newSections)
                 }

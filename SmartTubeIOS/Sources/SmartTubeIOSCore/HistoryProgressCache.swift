@@ -15,7 +15,7 @@ struct HistoryProgressCache {
     private var owner: String?
     private var loadedAt: Date?
     private var progress: [String: Double] = [:]
-    private var pending: (owner: String, task: Task<[String: Double], Never>)?
+    private var pending: (owner: String, task: Task<[String: Double]?, Never>)?
 
     /// The stored map for `owner`, while it is fresh.
     func progress(for owner: String, now: Date) -> [String: Double]? {
@@ -24,11 +24,11 @@ struct HistoryProgressCache {
     }
 
     /// A load already running for `owner`, so two channel requests share one History read.
-    func pendingLoad(for owner: String) -> Task<[String: Double], Never>? {
+    func pendingLoad(for owner: String) -> Task<[String: Double]?, Never>? {
         pending?.owner == owner ? pending?.task : nil
     }
 
-    mutating func begin(_ task: Task<[String: Double], Never>, owner: String) {
+    mutating func begin(_ task: Task<[String: Double]?, Never>, owner: String) {
         pending = (owner, task)
     }
 

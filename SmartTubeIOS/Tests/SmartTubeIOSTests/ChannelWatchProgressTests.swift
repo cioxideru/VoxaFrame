@@ -25,14 +25,20 @@ private final class ChannelRoutingURLProtocol: URLProtocol, @unchecked Sendable 
     nonisolated(unsafe) private static var channelBody = Data("{}".utf8)
     // Read and written only under `lock`.
     nonisolated(unsafe) private static var historyBody = Data("{}".utf8)
+    // Read and written only under `lock`; called before a History reply is sent (an account switch while the
+    // request is in flight).
+    nonisolated(unsafe) private static var beforeHistoryReply: (@Sendable () -> Void)?
 
-    static func reset(channel: [String: Any], history: [String: Any] = [:]) throws {
+    static func reset(
+        channel: [String: Any], history: [String: Any] = [:], beforeHistoryReply hook: (@Sendable () -> Void)? = nil
+    ) throws {
         let channelData = try JSONSerialization.data(withJSONObject: channel)
         let historyData = try JSONSerialization.data(withJSONObject: history)
         lock.withLock {
             recorded = []
             channelBody = channelData
             historyBody = historyData
+            beforeHistoryReply = hook
         }
     }
 
@@ -49,10 +55,11 @@ private final class ChannelRoutingURLProtocol: URLProtocol, @unchecked Sendable 
             return
         }
         let host = url.host ?? ""
-        let reply = Self.lock.withLock {
+        let (reply, hook) = Self.lock.withLock {
             Self.recorded.append(Recorded(host: host, headers: request.allHTTPHeaderFields ?? [:]))
-            return host == "www.youtube.com" ? Self.channelBody : Self.historyBody
+            return host == "www.youtube.com" ? (Self.channelBody, nil) : (Self.historyBody, Self.beforeHistoryReply)
         }
+        hook?()
         client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
         client?.urlProtocol(self, didLoad: reply)
         client?.urlProtocolDidFinishLoading(self)
@@ -215,14 +222,14 @@ struct ChannelWatchProgressTests {
         #expect(anonymous.headers["X-Goog-Pageid"] == nil)
 
         // Signed in without a SAPISID: the WEB client rejects Bearer, so the request stays unsigned.
-        await api.setSession(token: "oauth-token", sapisid: nil, revision: 1)
+        await api.setSession(token: "oauth-token", sapisid: nil, sessionID: 1, revision: 1)
         try ChannelRoutingURLProtocol.reset(channel: page)
         _ = try await api.fetchChannelVideos(channelId: "UCchannel")
         let noSAPISID = try #require(ChannelRoutingURLProtocol.requests().first { $0.host == "www.youtube.com" })
         #expect(noSAPISID.headers["Authorization"] == nil)
 
         // Signed in with a SAPISID: SAPISIDHASH plus the Brand Account.
-        await api.setSession(token: "oauth-token", sapisid: "sapisid-value", revision: 2)
+        await api.setSession(token: "oauth-token", sapisid: "sapisid-value", sessionID: 2, revision: 2)
         try ChannelRoutingURLProtocol.reset(channel: page)
         _ = try await api.fetchChannelVideos(channelId: "UCchannel")
         let signed = try #require(ChannelRoutingURLProtocol.requests().first { $0.host == "www.youtube.com" })
@@ -231,7 +238,7 @@ struct ChannelWatchProgressTests {
         #expect(signed.headers["X-Origin"] == "1")
 
         // Signed out: anonymous again, even though the SAPISID was published before.
-        await api.setSession(token: nil, sapisid: "sapisid-value", revision: 3)
+        await api.setSession(token: nil, sapisid: "sapisid-value", sessionID: 3, revision: 3)
         try ChannelRoutingURLProtocol.reset(channel: page)
         _ = try await api.fetchChannelVideos(channelId: "UCchannel")
         let signedOut = try #require(ChannelRoutingURLProtocol.requests().first)
@@ -242,8 +249,8 @@ struct ChannelWatchProgressTests {
     @Test("a late, older token and SAPISID pair does not replace the newer one")
     func staleSessionRevisionIsIgnored() async {
         let api = makeAPI()
-        await api.setSession(token: "token", sapisid: "sapisid", revision: 2)
-        await api.setSession(token: nil, sapisid: nil, revision: 1)
+        await api.setSession(token: "token", sapisid: "sapisid", sessionID: 2, revision: 2)
+        await api.setSession(token: nil, sapisid: nil, sessionID: 1, revision: 1)
         #expect(await api.authToken == "token")
         #expect(await api.hasSAPISID)
     }
@@ -253,7 +260,7 @@ struct ChannelWatchProgressTests {
     @Test("videos without YouTube's progress take History's; the response's own progress wins")
     func historyFillsMissingProgress() async throws {
         let api = makeAPI()
-        await api.setSession(token: "oauth-token", sapisid: "sapisid-value", revision: 1)
+        await api.setSession(token: "oauth-token", sapisid: "sapisid-value", sessionID: 1, revision: 1)
         try ChannelRoutingURLProtocol.reset(
             channel: ChannelFixtures.channelVideosPage([
                 ChannelFixtures.lockup(id: "own", overlays: [ChannelFixtures.bottomBar(30)]),
@@ -294,13 +301,85 @@ struct ChannelWatchProgressTests {
         #expect(anonymous.first?.watchProgress == nil)
         #expect(ChannelRoutingURLProtocol.requests().allSatisfy { $0.host == "www.youtube.com" })
 
-        await api.setSession(token: "oauth-token", sapisid: nil, revision: 1)
+        await api.setSession(token: "oauth-token", sapisid: nil, sessionID: 1, revision: 1)
         _ = try await api.fetchChannelVideos(channelId: "UCchannel")
-        await api.setSession(token: nil, sapisid: nil, revision: 2)
-        await api.setSession(token: "other-token", sapisid: nil, revision: 3)
+        await api.setSession(token: nil, sapisid: nil, sessionID: 2, revision: 2)
+        await api.setSession(token: "other-token", sapisid: nil, sessionID: 3, revision: 3)
         try ChannelRoutingURLProtocol.reset(channel: channel, history: ChannelFixtures.historyPage([]))
         let afterSwitch = try await api.fetchChannelVideos(channelId: "UCchannel").videos
         #expect(afterSwitch.first?.watchProgress == nil)
+    }
+
+    @Test("a History reply that arrives after switching accounts A → B → A is discarded")
+    func historyAcrossAccountSwitchIsDiscarded() async throws {
+        let brand = ActiveChannel()
+        brand.set(pageId: "account-a")
+        let api = makeAPI(activeChannel: brand)
+        await api.setSession(token: "oauth-token", sapisid: nil, sessionID: 1, revision: 1)
+        let channel = ChannelFixtures.channelVideosPage([ChannelFixtures.lockup(id: "v")])
+        try ChannelRoutingURLProtocol.reset(
+            channel: channel, history: ChannelFixtures.historyPage([(id: "v", percent: 60)]),
+            beforeHistoryReply: {
+                brand.set(pageId: "account-b")
+                brand.set(pageId: "account-a")
+            })
+
+        let delayed = try await api.fetchChannelVideos(channelId: "UCchannel").videos
+        #expect(delayed.first?.watchProgress == nil)
+
+        // Nothing was kept: the next page reads History again, now without a switch.
+        try ChannelRoutingURLProtocol.reset(
+            channel: channel, history: ChannelFixtures.historyPage([(id: "v", percent: 60)]))
+        let fresh = try await api.fetchChannelVideos(channelId: "UCchannel").videos
+        #expect(fresh.first?.watchProgress == 0.6)
+        #expect(ChannelRoutingURLProtocol.requests().contains { $0.host != "www.youtube.com" })
+    }
+
+    @Test("the publisher's newest pair wins whatever order its hops run in")
+    func publisherKeepsNewestPair() async {
+        let api = makeAPI()
+        let publisher = await AuthSessionPublisher(api: api)
+        let signIn = await publisher.publish(token: "token", sapisid: "sapisid", sessionID: 1)
+        let signOut = await publisher.publish(token: nil, sapisid: "sapisid", sessionID: 2)
+        await signOut.value
+        await signIn.value
+        #expect(await api.authToken == nil)
+        #expect(await api.hasSAPISID == false)
+    }
+
+    @Test("single-value setters cannot bring a SAPISID or History back to another session")
+    func legacySettersCannotBypassPublishedSession() async throws {
+        let api = makeAPI()
+        let publisher = await AuthSessionPublisher(api: api)
+        await publisher.publish(token: "token-b", sapisid: "sapisid-b", sessionID: 2).value
+
+        // A late SAPISID from an earlier session is ignored.
+        await api.setSAPISID("sapisid-a")
+        #expect(await api.sapisid == "sapisid-b")
+
+        // A late token from an earlier session: no signature, no History.
+        await api.setAuthToken("token-a")
+        try ChannelRoutingURLProtocol.reset(
+            channel: ChannelFixtures.channelVideosPage([ChannelFixtures.lockup(id: "v")]),
+            history: ChannelFixtures.historyPage([(id: "v", percent: 40)]))
+        let videos = try await api.fetchChannelVideos(channelId: "UCchannel").videos
+        #expect(videos.first?.watchProgress == nil)
+        #expect(ChannelRoutingURLProtocol.requests().allSatisfy { $0.headers["Authorization"] == nil })
+        #expect(ChannelRoutingURLProtocol.requests().allSatisfy { $0.host == "www.youtube.com" })
+
+        // After sign-out a late SAPISID is ignored too.
+        await publisher.publish(token: nil, sapisid: nil, sessionID: 3).value
+        await api.setSAPISID("sapisid-b")
+        #expect(await api.hasSAPISID == false)
+    }
+
+    @Test("a signed-in session published without a SAPISID may adopt a recovered one")
+    func recoveredSAPISIDIsAdopted() async {
+        let api = makeAPI()
+        let publisher = await AuthSessionPublisher(api: api)
+        await publisher.publish(token: "token", sapisid: nil, sessionID: 1).value
+        await api.setSAPISID("recovered")
+        #expect(await api.webSessionSAPISID == "recovered")
     }
 
     @Test("History map keeps the first entry per video and skips entries without progress")
