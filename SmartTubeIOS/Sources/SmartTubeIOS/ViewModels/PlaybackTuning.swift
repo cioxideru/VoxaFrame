@@ -39,8 +39,6 @@ enum PlaybackTuning {
     static let stallRecoveryPollInterval: Duration = .seconds(1)
     /// A stalled item that receives no data for this long is nudged (or reloaded after a rapid stall loop).
     static let stallNoProgressTimeout: TimeInterval = 10
-    /// A stalled item holding this much media ahead of the playhead is stuck, not starved: nudge it.
-    static let stallStuckBufferedAhead: TimeInterval = 15
     /// Stalls closer together than this on one item count as a rapid stall loop.
     static let rapidStallWindow: TimeInterval = 30
     /// Seek-in-place recoveries attempted per stall sequence before giving up or escalating.

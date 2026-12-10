@@ -16,7 +16,7 @@ private final class FakeStallWorld {
     private let gate = AsyncStream<Never>.makeStream()
     var online: (TimeInterval) -> Bool = { _ in true }
     var sample: (TimeInterval) -> StallProgressSample = { _ in
-        StallProgressSample(loadedSeconds: 0, bytesTransferred: 0, bufferedAhead: 0)
+        StallProgressSample(loadedSeconds: 0, bytesTransferred: 0)
     }
 
     var environment: StallRecoveryEnvironment {
@@ -36,15 +36,27 @@ private final class FakeStallWorld {
         )
     }
 
-    func wait() async -> Bool {
+    /// Yields until the recovery has slept past `sleepLimit`, with a deadline instead of an endless spin.
+    func reachSleepLimit(within limit: Duration = .seconds(10)) async -> Bool {
+        let deadline = ContinuousClock.now + limit
+        while sleeps <= sleepLimit {
+            guard ContinuousClock.now < deadline else { return false }
+            await Task.yield()
+        }
+        return true
+    }
+
+    func wait(isStreamed: Bool = true) async -> Bool {
         let environment = environment
         let tracker = StallWaitTracker(now: time, sample: sample(time))
-        return await environment.waitOutStall(tracker: tracker) { [unowned self] in self.sample(self.time) }
+        return await environment.waitOutStall(tracker: tracker, isStreamed: isStreamed) { [unowned self] in
+            self.sample(self.time)
+        }
     }
 }
 
-private func sample(loaded: TimeInterval = 0, bytes: Int64 = 0, ahead: TimeInterval = 0) -> StallProgressSample {
-    StallProgressSample(loadedSeconds: loaded, bytesTransferred: bytes, bufferedAhead: ahead)
+private func sample(loaded: TimeInterval = 0, bytes: Int64 = 0) -> StallProgressSample {
+    StallProgressSample(loadedSeconds: loaded, bytesTransferred: bytes)
 }
 
 @Suite("Stall recovery waits on weak networks")
@@ -73,7 +85,7 @@ struct WeakNetworkStallRecoveryTests {
         world.online = { _ in false }
         world.sleepLimit = 300
         let task = Task { await world.wait() }
-        while world.sleeps <= world.sleepLimit { await Task.yield() }
+        #expect(await world.reachSleepLimit())
         task.cancel()
         #expect(await task.value == false)
         #expect(world.time >= 290)
@@ -95,11 +107,20 @@ struct WeakNetworkStallRecoveryTests {
         #expect(world.time == 45 + PlaybackTuning.stallNoProgressTimeout)
     }
 
-    @Test("Media buffered ahead but the player does not move: act at the first poll")
-    func actsWhenStuckWithBuffer() async {
+    @Test("A minute already buffered while bytes still arrive: wait for the no-progress timeout")
+    func waitsWithLargeBufferWhileBytesArrive() async {
         let world = FakeStallWorld()
-        world.sample = { _ in sample(ahead: PlaybackTuning.stallStuckBufferedAhead + 1) }
+        // 60 s of media loaded around the playhead; the connection keeps delivering until t=40.
+        world.sample = { sample(loaded: 60, bytes: Int64(min($0, 40)) * 1_000) }
         #expect(await world.wait())
+        #expect(world.time == 40 + PlaybackTuning.stallNoProgressTimeout)
+    }
+
+    @Test("A downloaded file stalling offline recovers right after the self-heal delay")
+    func localFileIgnoresNetwork() async {
+        let world = FakeStallWorld()
+        world.online = { _ in false }
+        #expect(await world.wait(isStreamed: false))
         #expect(world.time == 2)
     }
 
@@ -127,6 +148,9 @@ struct WeakNetworkStallRecoveryTests {
 
     private func makeStalledModel(world: FakeStallWorld) -> (PlaybackViewModel, AVPlayerItem) {
         let vm = PlaybackViewModel()
+        // The real transport observer would see the test item's paused status and cancel the recovery.
+        vm.rateObserver?.invalidate()
+        vm.rateObserver = nil
         vm.stallRecoveryEnvironment = world.environment
         let item = AVPlayerItem(url: URL(fileURLWithPath: "/dev/null"))
         vm.player.replaceCurrentItem(with: item)
@@ -144,7 +168,7 @@ struct WeakNetworkStallRecoveryTests {
             item: item, recoveryCount: PlaybackTuning.maxStallRecoveryAttempts, trigger: "test",
             action: .reload(video: video, error: URLError(.networkConnectionLost)))
         let task = try #require(vm.stallRecoveryTask)
-        while world.sleeps <= world.sleepLimit { await Task.yield() }
+        #expect(await world.reachSleepLimit())
         #expect(vm.stallEscalationCount == 0)
         #expect(vm.exhaustiveRetryTask == nil)
         #expect(!task.isCancelled)
@@ -160,10 +184,24 @@ struct WeakNetworkStallRecoveryTests {
         let (vm, item) = makeStalledModel(world: world)
         vm.scheduleStallRecovery(item: item, recoveryCount: 1, trigger: "test")
         let task = try #require(vm.stallRecoveryTask)
-        while world.sleeps <= world.sleepLimit { await Task.yield() }
+        #expect(await world.reachSleepLimit())
         vm.handleTimeControlStatusChange(.paused)
         #expect(task.isCancelled)
         #expect(vm.stallRecoveryTask == nil)
         await task.value
+    }
+
+    @Test("A downloaded item stalling in airplane mode is recovered, not held for the network")
+    func offlineLocalItemDoesNotWait() async throws {
+        let world = FakeStallWorld()
+        world.online = { _ in false }
+        world.sleepLimit = 20
+        let (vm, item) = makeStalledModel(world: world)
+        vm.localPlaybackItem = item
+        vm.scheduleStallRecovery(item: item, recoveryCount: 1, trigger: "test")
+        let task = try #require(vm.stallRecoveryTask)
+        await task.value
+        // Only the self-heal delay ran: no network polls.
+        #expect(world.sleeps == 1)
     }
 }

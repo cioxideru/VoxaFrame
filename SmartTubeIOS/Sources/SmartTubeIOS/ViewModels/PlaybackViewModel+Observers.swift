@@ -229,15 +229,18 @@ extension PlaybackViewModel {
         let generation = stallRecoveryGeneration
         let environment = stallRecoveryEnvironment
         let tracker = item.map { StallWaitTracker(now: environment.now(), sample: environment.progress($0)) }
+        // A downloaded file plays without the network: its recovery must not wait for the path.
+        let isStreamed = item == nil || item !== localPlaybackItem
         stallRecoveryTask = Task { @MainActor [weak self, weak item] in
             guard let tracker else { return }
-            let shouldAct = await environment.waitOutStall(tracker: tracker) { [weak self, weak item] in
+            let sample: @MainActor () -> StallProgressSample? = { [weak self, weak item] in
                 guard let self, let item,
                     self.stallRecoveryStillApplies(
                         to: item, videoId: videoId, expectedIsPlaying: expectedIsPlaying, generation: generation)
                 else { return nil }
                 return environment.progress(item)
             }
+            let shouldAct = await environment.waitOutStall(tracker: tracker, isStreamed: isStreamed, sample: sample)
             guard shouldAct, let self, !Task.isCancelled, let item,
                 self.stallRecoveryStillApplies(
                     to: item, videoId: videoId, expectedIsPlaying: expectedIsPlaying, generation: generation)
