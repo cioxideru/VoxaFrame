@@ -81,6 +81,7 @@ extension PlaybackViewModel {
     /// A pause from outside our controls while a stall recovery waits (the rate is already 0, so the rate
     /// observer sees nothing): keep it paused instead of letting the recovery restart playback.
     func handleTimeControlStatusChange(_ newStatus: AVPlayer.TimeControlStatus) {
+        syncNowPlayingRate()
         guard player.timeControlStatus == newStatus, newStatus == .paused, player.rate == 0,
             stallRecoveryTask != nil
         else { return }
@@ -108,6 +109,7 @@ extension PlaybackViewModel {
         // KVO delivery hops to MainActor. A deliberate pause may already have
         // been followed by resume while this event was waiting to be handled.
         guard player.rate == newRate else { return }
+        syncNowPlayingRate()
         // AVPlayer can recover before our delayed nudge, including when voice-over attaches.
         // Deliberate holds cancel recovery, so only the outstanding stall may resume the UI state.
         if newRate > 0, !isPlaying, stallRecoveryTask != nil,

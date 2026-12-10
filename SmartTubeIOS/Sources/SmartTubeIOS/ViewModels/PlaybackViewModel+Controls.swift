@@ -135,6 +135,7 @@ extension PlaybackViewModel {
         guard finished, let item, player.currentItem === item else { return }
         currentTime = time
         refreshBufferedSpan()
+        updateNowPlayingPlayback()
     }
 
     /// Rapid presses add up: while a seek is in flight the next one starts from its target, not from the
