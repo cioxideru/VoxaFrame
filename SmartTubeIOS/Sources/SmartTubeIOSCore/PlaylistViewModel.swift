@@ -64,6 +64,11 @@ public final class PlaylistViewModel {
     private var playlistId: String = ""
     private var nextPageToken: String?
     private var fetchTask: Task<Void, Never>?
+    /// Numbers each load or page request; only the newest one may change the videos or clear `isLoading`, so a
+    /// cancelled page that finishes late cannot reopen pagination during a refresh.
+    private var requestGeneration = 0
+    /// The generation still in flight (scheduled or fetching); nil when idle. Blocks pagination synchronously.
+    private var activeGeneration: Int?
     private let api: any InnerTubeAPIProtocol
     private let queueLoader: any QueuedPlaylistLoader
     private var hideObserverTasks: [Task<Void, Never>] = []
@@ -82,7 +87,9 @@ public final class PlaylistViewModel {
         // Delegates to `queueLoader` so this ViewModel is not coupled to
         // CurrentQueueStore's concrete type or magic playlist ID.
         fetchTask?.cancel()
+        let generation = beginRequest()
         fetchTask = Task {
+            defer { endRequest(generation) }
             if let queuedVideos = await self.queueLoader.loadQueuedVideos(for: playlistId) {
                 self.videos = queuedVideos
                 return
@@ -101,7 +108,7 @@ public final class PlaylistViewModel {
                 self.videos = []
                 self.nextPageToken = nil
             }
-            await self.fetch(replacingList: keepsList)
+            await self.fetch(replacingList: keepsList, generation: generation)
         }
     }
 
@@ -121,22 +128,42 @@ public final class PlaylistViewModel {
 
     public func loadMoreIfNeeded(lastVideo: Video) {
         guard let last = videos.last, last.id == lastVideo.id,
-            nextPageToken != nil, !isLoading
+            nextPageToken != nil, !isLoading, activeGeneration == nil
         else { return }
-        fetchTask = Task { await fetch(replacingList: false) }
+        let generation = beginRequest()
+        fetchTask = Task {
+            defer { endRequest(generation) }
+            await fetch(replacingList: false, generation: generation)
+        }
+    }
+
+    private func beginRequest() -> Int {
+        requestGeneration += 1
+        activeGeneration = requestGeneration
+        return requestGeneration
+    }
+
+    private func endRequest(_ generation: Int) {
+        guard activeGeneration == generation else { return }
+        activeGeneration = nil
+        isLoading = false
+    }
+
+    private func isCurrent(_ generation: Int) -> Bool {
+        !Task.isCancelled && requestGeneration == generation
     }
 
     /// `replacingList`: loads the first page and swaps it in for the current videos instead of appending.
-    private func fetch(replacingList: Bool) async {
+    private func fetch(replacingList: Bool, generation: Int) async {
+        guard isCurrent(generation) else { return }
         isLoading = true
-        defer { isLoading = false }
         let token = replacingList ? nil : nextPageToken
         playlistLog.notice("fetchPlaylistVideos id=\(self.playlistId) page=\(token ?? "first")")
         do {
             let group = try await retryWithBackoff(label: "PlaylistVM") {
                 try await api.fetchPlaylistVideos(playlistId: self.playlistId, continuationToken: token)
             }
-            if !Task.isCancelled {
+            if isCurrent(generation) {
                 // Tag each video with the playlistId and its position so the player
                 // can navigate next/prev in the correct order. The offset accounts for
                 // previously-loaded pages so indices are monotonically increasing.
@@ -156,7 +183,7 @@ public final class PlaylistViewModel {
                 playlistLog.notice("fetchPlaylistVideos → \(tagged.count) videos (total \(self.videos.count))")
             }
         } catch {
-            if !Task.isCancelled {
+            if isCurrent(generation) {
                 playlistLog.error("fetchPlaylistVideos error: \(ViewModelLogger.errorSummary(error))")
                 self.error = error
             }

@@ -38,12 +38,25 @@ private final class HeldResponse<Value: Sendable> {
     }
 }
 
+/// Scripted signed-out Subscriptions feed: each call takes the next result.
+private actor GuestFeedScript {
+    private var results: [Result<[Video], any Error>]
+
+    init(_ results: [Result<[Video], any Error>]) { self.results = results }
+
+    func next() throws -> [Video] {
+        guard !results.isEmpty else { throw RefreshFailure() }
+        return try results.removeFirst().get()
+    }
+}
+
 private struct NoQueueLoader: QueuedPlaylistLoader {
     // Keep the async protocol witness signature. swiftlint:disable:next async_without_await
     func loadQueuedVideos(for playlistId: String) async -> [Video]? { nil }
 }
 
-@Suite("Pull to refresh keeps the list")
+// A held response that never comes back would hang the run; the limit fails the test instead.
+@Suite("Pull to refresh keeps the list", .timeLimit(.minutes(1)))
 @MainActor
 struct PullToRefreshListTests {
 
@@ -85,6 +98,25 @@ struct PullToRefreshListTests {
         #expect(vm.error is RefreshFailure)
         #expect(vm.videoGroups.first?.videos.map(\.id) == ["old_0000001"])
         #expect(vm.videoGroups.first?.nextPageToken == "p2")
+    }
+
+    @Test("A guest Subscriptions refresh where every channel fails keeps the feed and reports the error")
+    func failedGuestSubscriptionsRefreshKeepsFeed() async {
+        let script = GuestFeedScript([
+            .success([makeVideo("guest_00001")]),
+            .failure(LocalSubscriptionFeedError.allChannelsFailed),
+        ])
+        let vm = BrowseViewModel(
+            api: MockInnerTubeAPI(), initialSection: BrowseSection(type: .subscriptions),
+            guestSubscriptionFeed: { _ in try await script.next() })
+        vm.loadContent(source: "test")
+        await waitForTasks(until: { vm.loadedAt != nil && !vm.isLoading })
+        #expect(vm.videoGroups.first?.videos.map(\.id) == ["guest_00001"])
+
+        await vm.refresh()
+
+        #expect(vm.error as? LocalSubscriptionFeedError == .allChannelsFailed)
+        #expect(vm.videoGroups.first?.videos.map(\.id) == ["guest_00001"])
     }
 
     @Test("A History refresh shows the new first page alone instead of keeping the old pages below")
@@ -176,6 +208,50 @@ struct PullToRefreshListTests {
         #expect(vm.error == nil)
         #expect(vm.videos.map(\.id) == ["old_0000001"])
         await waitForTasks(until: { vm.videos.map(\.id) == ["new_0000001"] })
+    }
+
+    @Test("A page cancelled by a refresh cannot reopen pagination or append stale videos when it returns late")
+    func cancelledPageDoesNotReopenPagination() async {
+        let mock = MockInnerTubeAPI()
+        mock.playlistVideosResult = VideoGroup(
+            title: "Playlist", videos: [makeVideo("old_0000001")], nextPageToken: "p2")
+        let vm = PlaylistViewModel(api: mock, queueLoader: NoQueueLoader())
+        await vm.refresh(playlistId: "PL1")
+        let page = HeldResponse<VideoGroup>()
+        let firstPage = HeldResponse<VideoGroup>()
+        var pageReturned = false
+        mock.playlistVideosHandler = { token in
+            guard token == "p2" else { return await firstPage.wait() }
+            let group = await page.wait()
+            pageReturned = true
+            return group
+        }
+        // Releases whatever is still held, so a failing expectation cannot leave a request waiting.
+        defer {
+            page.release(VideoGroup(title: "Playlist", videos: []))
+            firstPage.release(VideoGroup(title: "Playlist", videos: []))
+        }
+        guard let lastKept = vm.videos.last else {
+            Issue.record("The first page did not load")
+            return
+        }
+
+        vm.loadMoreIfNeeded(lastVideo: lastKept)
+        await waitForTasks(until: { page.isWaiting })
+        let refresh = Task { await vm.refresh(playlistId: "PL1") }
+        await waitForTasks(until: { firstPage.isWaiting })
+        page.release(VideoGroup(title: "Playlist", videos: [makeVideo("stale_00001")], nextPageToken: "p3"))
+        await waitForTasks(until: { pageReturned })
+        for _ in 0..<20 { await Task.yield() }
+
+        #expect(vm.isLoading)
+        vm.loadMoreIfNeeded(lastVideo: lastKept)
+        #expect(mock.calls.filter { $0.args == ["PL1", "p2"] }.count == 1)
+        firstPage.release(VideoGroup(title: "Playlist", videos: [makeVideo("new_0000001")]))
+        await refresh.value
+
+        #expect(vm.videos.map(\.id) == ["new_0000001"])
+        #expect(!vm.isLoading)
     }
 
     @Test("Opening another playlist does not show the previous one's videos")
