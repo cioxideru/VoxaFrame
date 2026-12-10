@@ -12,6 +12,8 @@ struct OfflineDownloadSheet: View {
     @State private var error: String?
     @State private var loading = true
     @State private var reload = 0
+    @State private var freeBytes: Int64?
+    @State private var spaceRequest: OfflineSpaceRequest?
 
     private var videos: [OfflineTrack] { OfflineSelection.videos(in: catalog) }
     private var selectedVideo: OfflineTrack? { videos.first { $0.id == videoID } }
@@ -73,6 +75,8 @@ struct OfflineDownloadSheet: View {
                                 )
                                 .font(.caption)
                             }
+                            OfflineLowSpaceNotice(
+                                check: spaceCheck(for: tracks), identifier: AccessibilityID.offlineQueueLowSpace)
                         }
                     }
                 } header: {
@@ -129,6 +133,11 @@ struct OfflineDownloadSheet: View {
         }
         // Presented from the player's UIKit-hosted cover too, which does not pass the root `.tint` on.
         .tint(store.settings.accentColor.color)
+        // Read again whenever the queue moves, so the notice follows downloads that run meanwhile.
+        .task(id: OfflineCoordinator.shared.snapshot.revision) {
+            freeBytes = OfflineCoordinator.shared.freeSpace(OfflineCoordinator.shared.store.directory)
+        }
+        .offlineSpaceConfirmation($spaceRequest)
         .task(id: reload) {
             loading = true
             do {
@@ -155,11 +164,19 @@ struct OfflineDownloadSheet: View {
         }
     }
 
+    /// This selection plus what the queue still has to fetch, against the latest free-space reading.
+    private func spaceCheck(for tracks: [OfflineTrack]) -> OfflineSpaceCheck {
+        OfflineSizes.queueSpaceCheck(free: freeBytes, jobs: OfflineCoordinator.shared.snapshot.jobs, adding: tracks)
+    }
+
     private var downloadButton: some View {
         Button {
             guard let tracks, !isLocked else { return }
-            OfflineCoordinator.shared.enqueue(video: video, tracks: tracks)
-            dismiss()
+            // Free space is read again here; the notice may be older than the last download that finished.
+            spaceRequest = OfflineSpaceRequest.gate(tracks, coordinator: OfflineCoordinator.shared) {
+                OfflineCoordinator.shared.enqueue(video: video, tracks: tracks)
+                dismiss()
+            }
         } label: {
             Label {
                 Text("Download", bundle: .module)

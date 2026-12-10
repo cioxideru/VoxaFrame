@@ -57,6 +57,13 @@ struct OfflineVideosView: View {
             pendingRemovals: snapshot.pendingRemovals)
     }
 
+    /// What the queued downloads still have to fetch against the device's free space.
+    private var spaceCheck: OfflineSpaceCheck {
+        OfflineSizes.spaceCheck(
+            free: assetSizes.freeBytes,
+            needed: OfflineSizes.totals(entries: snapshot.entries, jobs: snapshot.jobs, sizes: assetSizes).remaining)
+    }
+
     private var showsColumns: Bool {
         #if os(macOS)
         VFColumn.supportsColumns(width: contentWidth, typeSize: typeSize, listMinimum: VFColumn.offlineListMinimum)
@@ -73,8 +80,14 @@ struct OfflineVideosView: View {
         adaptiveContent
             .clipped()
             .safeAreaInset(edge: .top, spacing: 0) {
-                OfflineTransferSummary(jobs: snapshot.jobs) {
-                    downloads = .active
+                VStack(spacing: 0) {
+                    OfflineLowSpaceNotice(check: spaceCheck, identifier: AccessibilityID.offlineLowSpace)
+                        .frame(maxWidth: VFColumn.readableMaximum, alignment: .leading)
+                        .padding(.horizontal, VFSpace.s16)
+                        .padding(.top, VFSpace.s8)
+                    OfflineTransferSummary(jobs: snapshot.jobs) {
+                        downloads = .active
+                    }
                 }
             }
             .navigationTitle(Text("Offline videos", bundle: .module))

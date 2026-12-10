@@ -38,6 +38,39 @@ final class OfflineFakeTransport: OfflineTransporting, @unchecked Sendable {
     func acknowledge(_ attempt: UUID) { lock.withLock { _ = acknowledged.insert(attempt) } }
     func isAcknowledged(_ attempt: UUID) -> Bool { lock.withLock { acknowledged.contains(attempt) } }
     func setYielding(_ yielding: Bool) { lock.withLock { self.yielding = yielding } }
+    private var paused: Set<UUID> = []
+    struct PauseChange {
+        let attempt: UUID
+        let paused: Bool
+        let whileYielding: Bool
+    }
+    private var pauseLog: [PauseChange] = []
+    var pausedAttempts: Set<UUID> { lock.withLock { paused } }
+    /// Every pause change with the yielding state it arrived under, in order.
+    var pauseChanges: [PauseChange] { lock.withLock { pauseLog } }
+    private var pauseHook: (@Sendable (UUID) async -> OfflinePauseOutcome)?
+    /// What pausing returns; by default the transfer is held in place, as an HLS package would be.
+    var onPause: (@Sendable (UUID) async -> OfflinePauseOutcome)? {
+        get { lock.withLock { pauseHook } }
+        set { lock.withLock { pauseHook = newValue } }
+    }
+    func setPaused(_ attempt: UUID, paused isPaused: Bool) async -> OfflinePauseOutcome {
+        lock.withLock {
+            if isPaused { paused.insert(attempt) } else { paused.remove(attempt) }
+            pauseLog.append(PauseChange(attempt: attempt, paused: isPaused, whileYielding: yielding))
+        }
+        guard isPaused, let hook = onPause else { return .held }
+        return await hook(attempt)
+    }
+    func setPausedAttempts(_ attempts: Set<UUID>) {
+        lock.withLock {
+            for attempt in paused.union(attempts) where paused.contains(attempt) != attempts.contains(attempt) {
+                pauseLog.append(
+                    PauseChange(attempt: attempt, paused: attempts.contains(attempt), whileYielding: yielding))
+            }
+            paused = attempts
+        }
+    }
     func setForeground(_ foreground: Bool) {}
 }
 struct OfflineFakeResolver: OfflineResolving {

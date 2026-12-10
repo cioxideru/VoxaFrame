@@ -24,6 +24,7 @@ struct OfflineVideoDetail: View {
     @State private var sponsorUpdating = false
     @State private var sponsorFailed = false
     @State private var showsDownloads = false
+    @State private var spaceRequest: OfflineSpaceRequest?
     @Environment(\.innerTubeAPI) private var api
     private var entry: OfflineEntry? { coordinator.snapshot.entries.first { $0.id == videoID } }
     /// `enqueue` is ignored while storage is blocked and fails while a removal is pending.
@@ -52,6 +53,7 @@ struct OfflineVideoDetail: View {
             }
         }
         .sheet(isPresented: $showsDownloads) { OfflineDownloadsSheet(videoID: videoID) }
+        .offlineSpaceConfirmation($spaceRequest)
 
     }
 
@@ -285,9 +287,11 @@ extension OfflineVideoDetail {
     private func enqueue(_ track: OfflineTrack, of entry: OfflineEntry) {
         guard !isLocked else { return }
         if let job = job(for: track), OfflinePresentation.action(job) == .retry {
-            coordinator.retry(job)
+            spaceRequest = OfflineSpaceRequest.gate([job.track], coordinator: coordinator) { coordinator.retry(job) }
         } else {
-            coordinator.enqueue(video: entry.video, tracks: [track])
+            spaceRequest = OfflineSpaceRequest.gate([track], coordinator: coordinator) {
+                coordinator.enqueue(video: entry.video, tracks: [track])
+            }
         }
     }
 

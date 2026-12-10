@@ -8,21 +8,45 @@ private protocol RecordingSponsorSource: SponsorSegmentSource {
     func hasRequested(_ id: String) async -> Bool
 }
 
-/// Holds every request until `release()`, to prove nothing else waits on a pending fetch.
+/// Holds every request until `release()`, to prove nothing else waits on a pending fetch. A cancelled request
+/// (a coordinator dropping it, or the suite's time limit) is let go at once and throws, so no waiter is stranded.
 private actor GatedSponsorSource: RecordingSponsorSource {
-    private var waiters: [CheckedContinuation<Void, Never>] = []
+    private var waiters: [UUID: CheckedContinuation<Void, Never>] = [:]
+    /// Cancellations that arrived before their waiter registered; the actor orders both, so none is missed.
+    private var cancelled: Set<UUID> = []
     private var open = false
     private(set) var requests: [String] = []
     func hasRequested(_ id: String) -> Bool { requests.contains(id) }
     func segments(videoId: String, categories: Set<SponsorSegment.Category>) async throws -> [SponsorSegment] {
         requests.append(videoId)
-        if !open { await withCheckedContinuation { waiters.append($0) } }
+        if !open {
+            let id = UUID()
+            await withTaskCancellationHandler {
+                await withCheckedContinuation { continuation in
+                    if open || cancelled.remove(id) != nil {
+                        continuation.resume()
+                    } else {
+                        waiters[id] = continuation
+                    }
+                }
+            } onCancel: {
+                Task { await self.cancel(id) }
+            }
+            try Task.checkCancellation()
+        }
         return [SponsorSegment(start: 1, end: 10, category: .sponsor)]
+    }
+    private func cancel(_ id: UUID) {
+        if let waiter = waiters.removeValue(forKey: id) {
+            waiter.resume()
+        } else {
+            cancelled.insert(id)
+        }
     }
     func release() {
         open = true
-        for waiter in waiters { waiter.resume() }
-        waiters = []
+        for waiter in waiters.values { waiter.resume() }
+        waiters = [:]
     }
 }
 
@@ -46,7 +70,8 @@ private actor FakeSponsorSource: RecordingSponsorSource {
     }
 }
 
-@Suite("Offline SponsorBlock storage")
+// A hang becomes a failure: both suites end within a minute even if a gated request is never released.
+@Suite("Offline SponsorBlock storage", .timeLimit(.minutes(1)))
 struct OfflineSponsorBlockStorageTests {
     private let stamp = Date(timeIntervalSince1970: 1_000_000)
 
@@ -122,7 +147,7 @@ struct OfflineSponsorBlockStorageTests {
     }
 }
 
-@MainActor @Suite("Offline SponsorBlock coordinator", .serialized)
+@MainActor @Suite("Offline SponsorBlock coordinator", .serialized, .timeLimit(.minutes(1)))
 struct OfflineSponsorBlockCoordinatorTests {
     private func wait(_ predicate: @MainActor () -> Bool) async -> Bool {
         let deadline = ContinuousClock.now.advanced(by: .seconds(3))

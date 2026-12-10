@@ -1,5 +1,4 @@
 import Foundation
-import Network
 import os
 
 #if canImport(FoundationNetworking)
@@ -111,8 +110,8 @@ public actor InnerTubeAPI {
     // WiFi switch, cellular handover). A fresh visitorData is issued on the next
     // browse request and is tied to the new IP context, avoiding UNPLAYABLE responses
     // caused by session/IP mismatch after a network transition.
-    nonisolated private let pathMonitor = NWPathMonitor()
-    private var lastPathStatus: NWPath.Status? = nil
+    nonisolated private let pathSubscription = ConnectivitySubscription()
+    private var lastPathSatisfied: Bool?
 
     /// The web client context used to fetch home/search/channel feeds.
     let webClientContext: [String: Any] = [
@@ -260,7 +259,8 @@ public actor InnerTubeAPI {
 
     public init(
         authToken: String? = nil, poTokenProvider: (any PoTokenProvider)? = nil,
-        activeChannel: ActiveChannel = .shared
+        activeChannel: ActiveChannel = .shared,
+        connectivity: any ConnectivityMonitoring = NetworkConnectivity.shared
     ) {
         let config = URLSessionConfiguration.default
         // NW-4-FIX: 30 s request timeout. Slow/throttled youtubei.googleapis.com requests
@@ -277,12 +277,15 @@ public actor InnerTubeAPI {
         self.authToken = authToken
         self.poTokenProvider = poTokenProvider
         self.activeChannel = activeChannel
-        // Start observing network path changes so visitorData is cleared on network transitions.
-        // Callbacks arrive on pathMonitor's private queue; actor re-entry via Task is safe.
-        pathMonitor.pathUpdateHandler = { [weak self] path in
-            Task { await self?.handlePathUpdate(path) }
-        }
-        pathMonitor.start(queue: .global(qos: .background))
+        // Observe network path changes (the shared source) so visitorData is cleared on network transitions.
+        let paths = connectivity.paths()
+        pathSubscription.hold(
+            Task { [weak self] in
+                for await path in paths {
+                    guard let self else { return }
+                    await handlePathUpdate(path)
+                }
+            })
     }
 
     /// Package-internal initializer for testing only.
@@ -297,13 +300,15 @@ public actor InnerTubeAPI {
 
     // MARK: - Private: Network path handler
 
-    private func handlePathUpdate(_ path: NWPath) {
+    var lastPathSatisfiedForTesting: Bool? { lastPathSatisfied }
+
+    func handlePathUpdate(_ path: ConnectivityPath) {
         // Only reset visitorData when transitioning between satisfied states
         // (e.g. VPN connect, WiFi switch). Ignore transient unsatisfied -> satisfied
         // on first start by comparing to the previously recorded status.
-        let prev = lastPathStatus
-        lastPathStatus = path.status
-        guard path.status == .satisfied, prev == .satisfied else { return }
+        let prev = lastPathSatisfied
+        lastPathSatisfied = path.isSatisfied
+        guard path.isSatisfied, prev == true else { return }
         visitorData = nil
         tubeLog.notice("visitorData cleared — network path changed (VPN/WiFi transition)")
     }

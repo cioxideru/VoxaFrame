@@ -1,5 +1,4 @@
 import Foundation
-import Network
 import os
 
 private let cacheLog = Logger(subsystem: appSubsystem, category: "PreloadCache")
@@ -148,29 +147,34 @@ public actor VideoPreloadCache {
 
     // MARK: - Network-aware throttling (Phase K)
 
-    nonisolated private let pathMonitor = NWPathMonitor()
-    private var currentPath: NWPath? = nil
+    private var currentPath: ConnectivityPath?
+    nonisolated private let pathSubscription = ConnectivitySubscription()
 
     init(
         api: InnerTubeAPI = InnerTubeAPI(),
         sponsorBlock: SponsorBlockService = SponsorBlockService(),
         deArrow: DeArrowService = DeArrowService(),
         wkHLSNow: @escaping @Sendable () -> Date = Date.init,
-        monitorNetwork: Bool = true
+        monitorNetwork: Bool = true,
+        connectivity: any ConnectivityMonitoring = NetworkConnectivity.shared
     ) {
         self.api = api
         self.sponsorBlock = sponsorBlock
         self.deArrow = deArrow
         self.wkHLSNow = wkHLSNow
-        pathMonitor.pathUpdateHandler = { [weak self] path in
-            Task { await self?.updatePath(path) }
-        }
-        if monitorNetwork { pathMonitor.start(queue: .global(qos: .background)) }
+        guard monitorNetwork else { return }
+        let paths = connectivity.paths()
+        pathSubscription.hold(
+            Task { [weak self] in
+                for await path in paths {
+                    guard let self else { return }
+                    await updatePath(path)
+                }
+            })
     }
 
     deinit {
         demandTask?.cancel()
-        pathMonitor.cancel()
     }
 
     // MARK: - Public: auth token
@@ -259,21 +263,18 @@ public actor VideoPreloadCache {
     // MARK: - Private: worker pool drain
 
     /// Updates the tracked network path and re-evaluates the worker pool.
-    private func updatePath(_ path: NWPath) {
+    private func updatePath(_ path: ConnectivityPath) {
         currentPath = path
         drainQueue()
     }
 
-    /// False only after the app's network path monitor reported no usable path; true before its first report.
-    /// Playback stall recovery waits instead of reloading while this is false.
-    public var isNetworkPathUsable: Bool {
-        currentPath.map { $0.status == .satisfied } ?? true
-    }
+    /// Whether the last reported path can carry traffic; true before the first report (stall recovery, PLAN-0057).
+    public var isNetworkPathUsable: Bool { currentPath?.isSatisfied ?? true }
 
     /// Maximum concurrent prefetch workers for the current network path.
     /// Returns 0 when offline — new prefetches are paused but in-flight tasks continue.
     var networkCap: Int {  // internal for tests
-        guard let path = currentPath, path.status == .satisfied else {
+        guard let path = currentPath, path.isSatisfied else {
             // No path yet or path unsatisfied — allow WiFi workers until first update.
             return currentPath == nil ? Self.maxWorkersWiFi : 0
         }
@@ -287,7 +288,7 @@ public actor VideoPreloadCache {
     /// Cellular/expensive paths skip the cosmetic DeArrow fetch. End cards come only from the account player
     /// response in Phase 2 (PLAN-0047), so they are never prefetched.
     var allowedPrefetchDataTypes: Set<String> {  // internal for tests
-        guard let path = currentPath, path.status == .satisfied else {
+        guard let path = currentPath, path.isSatisfied else {
             return currentPath == nil
                 ? ["playerInfo", "nextInfo", "sponsorSegments", "deArrowBranding"] : []
         }

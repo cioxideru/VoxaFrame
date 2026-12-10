@@ -39,13 +39,14 @@ public final class OfflineCoordinator {
     public private(set) var isYielding = false
     public private(set) var ready = false
     @ObservationIgnored let store: OfflineLibraryStore
-    @ObservationIgnored private let transport: any OfflineTransporting
+    @ObservationIgnored let transport: any OfflineTransporting
     @ObservationIgnored private var resolver: any OfflineResolving
     @ObservationIgnored private let notifications: any OfflineNotifying
     @ObservationIgnored private let validate: @Sendable (URL, OfflineTrack, Bool) async throws -> Void
     @ObservationIgnored private(set) var persistenceBlocked = false
     @ObservationIgnored private let demand: PlaybackDemandCoordinator
     @ObservationIgnored let now: @Sendable () -> Date
+    @ObservationIgnored let freeSpace: @Sendable (URL) -> Int64?
     let sponsor = OfflineSponsorState()
     @ObservationIgnored private let waitUntil: @Sendable (Date) async throws -> Void
     @ObservationIgnored private var wakeTask: Task<Void, Never>?
@@ -54,7 +55,7 @@ public final class OfflineCoordinator {
     @ObservationIgnored private var eventTask: Task<Void, Never>?
     @ObservationIgnored private var demandTask: Task<Void, Never>?
     @ObservationIgnored private var resolverTasks: [UUID: Task<Void, Never>] = [:]
-    @ObservationIgnored private var maximumConcurrentDownloads = AppSettings.defaultConcurrentDownloads
+    @ObservationIgnored var maximumConcurrentDownloads = AppSettings.defaultConcurrentDownloads
     @ObservationIgnored private var backgroundHandlers: [String: () -> Void] = [:]
     @ObservationIgnored private var drainedSessions: Set<String> = []
 
@@ -78,8 +79,10 @@ public final class OfflineCoordinator {
         },
         validate: @escaping @Sendable (URL, OfflineTrack, Bool) async throws -> Void = {
             try await OfflineMedia.validate($0, track: $1, systemPackage: $2)
-        }
+        },
+        freeSpace: @escaping @Sendable (URL) -> Int64? = OfflineSizes.freeBytes(at:)
     ) {
+        self.freeSpace = freeSpace
         self.store = store
         self.transport = transport
         self.resolver = resolver
@@ -100,21 +103,6 @@ public final class OfflineCoordinator {
         configureSponsor(settings: settings)
         start()
     }
-    private func observeDownloadLimit(_ settings: SettingsStore) {
-        let limit = withObservationTracking {
-            settings.settings.maximumConcurrentDownloads
-        } onChange: { [weak self, weak settings] in
-            Task { @MainActor [weak self, weak settings] in
-                guard let self, let settings else { return }
-                observeDownloadLimit(settings)
-            }
-        }
-        setDownloadLimit(limit)
-    }
-    func setDownloadLimit(_ limit: Int) {
-        maximumConcurrentDownloads = AppSettings.clampedConcurrentDownloads(limit)
-        pump()
-    }
     public func setForeground(_ foreground: Bool) {
         transport.setForeground(foreground)
     }
@@ -124,10 +112,11 @@ public final class OfflineCoordinator {
             do {
                 apply(try await store.snapshot())
                 try await finishRemovals()
-                try await restoreCompletions()
+                let kept = try await restoreCompletions()
                 let active = await transport.activeAttempts()
-                apply(try await store.recover(activeAttempts: active))
+                apply(try await store.recover(activeAttempts: active, keptPartials: kept))
                 for attempt in active.subtracting(activeIDs) { await transport.cancel(attempt) }
+                await syncPausedTransfers()
                 isYielding = demand.isYielding
                 await transport.setYielding(isYielding)
                 error = nil
@@ -175,11 +164,16 @@ public final class OfflineCoordinator {
         wakeTask = nil
         Task { await transport.setYielding(true) }
     }
-    private func restoreCompletions() async throws {
+    /// Publishes finished transfers and removes orphaned partial ones, except the complete ranges of a paused
+    /// direct file, whose sizes it returns (attempt → bytes) so the job can continue from them.
+    private func restoreCompletions() async throws -> [UUID: Int64] {
         let active = await transport.activeAttempts()
+        var kept: [UUID: Int64] = [:]
         for receipt in try await store.pendingReceipts() {
             if receipt.isPartial == true {
-                if !active.contains(receipt.attempt) {
+                if !active.contains(receipt.attempt), let bytes = keepablePartialBytes(receipt) {
+                    kept[receipt.attempt] = bytes
+                } else if !active.contains(receipt.attempt) {
                     await store.discard(
                         attempt: receipt.attempt, url: receipt.url, systemPackage: receipt.systemPackage)
                 }
@@ -202,6 +196,16 @@ public final class OfflineCoordinator {
                     savedVideoSizes: receipt.savedVideoSizes))
             transport.acknowledge(receipt.attempt)
         }
+        // A pause is written before its task is parked: a process that ended between the two left a paused
+        // `.downloading` job with resume data but maybe no complete range. Its attempt continues from that data.
+        for job in snapshot.jobs
+        where job.isPaused && [.resolving, .downloading].contains(job.state) && !active.contains(job.attempt)
+            && FileManager.default.fileExists(
+                atPath: OfflineTransferReceipt.resumeDataLocation(job.attempt, in: store.directory).path)
+        {
+            kept[job.attempt] = max(kept[job.attempt] ?? 0, job.bytes?.done ?? 0)
+        }
+        return kept
     }
     func retryStorage() {
         guard persistenceBlocked else { return }
@@ -213,10 +217,11 @@ public final class OfflineCoordinator {
         Task {
             do {
                 try await finishRemovals()
-                try await restoreCompletions()
+                let kept = try await restoreCompletions()
                 let active = await transport.activeAttempts()
-                apply(try await store.recover(activeAttempts: active))
+                apply(try await store.recover(activeAttempts: active, keptPartials: kept))
                 for attempt in active.subtracting(activeIDs) { await transport.cancel(attempt) }
+                await syncPausedTransfers()
                 persistenceBlocked = false
                 error = nil
                 let events = deferredEvents
@@ -258,27 +263,22 @@ public final class OfflineCoordinator {
                 apply(try await store.update(attempt: job.attempt, state: .cancelled))
                 resolverTasks.removeValue(forKey: job.attempt)?.cancel()
                 await transport.cancel(job.attempt)
+                try await discardLeftovers(of: job.attempt)
                 pump()
             } catch { blockPersistence(error) }
         }
     }
-    func retry(_ job: OfflineJob) {
-        guard !persistenceBlocked else { return }
-        Task {
-            do {
-                apply(try await store.retry(id: job.id))
-                pump()
-            } catch { blockPersistence(error) }
-        }
-    }
-    private func pump() {
+    func pump() {
         guard ready, !persistenceBlocked, !isYielding, (snapshot.pendingRemovals ?? []).isEmpty
         else { return }
         wakeTask?.cancel()
         wakeTask = nil
         // Reserve slots before any store/resolver suspension; concurrent pump calls cannot admit a job twice.
-        var active = activeIDs.union(resolverTasks.keys)
-        for job in snapshot.jobs where job.state == .queued && (job.nextResolutionAt ?? .distantPast) <= now() {
+        // A paused transfer gives up its slot; resuming it may briefly exceed the limit.
+        let paused = Set(snapshot.jobs.filter(\.isPaused).map(\.attempt))
+        var active = activeIDs.subtracting(paused).union(resolverTasks.keys)
+        for job in snapshot.jobs
+        where job.state == .queued && !job.isPaused && (job.nextResolutionAt ?? .distantPast) <= now() {
             guard active.count < maximumConcurrentDownloads else { break }
             guard !active.contains(job.attempt), let entry = snapshot.entries.first(where: { $0.id == job.videoID })
             else { continue }
@@ -356,8 +356,10 @@ public final class OfflineCoordinator {
     private func scheduleWake() {
         wakeTask?.cancel()
         guard
-            let date = snapshot.jobs.filter({ $0.state == .queued && resolverTasks[$0.attempt] == nil })
-                .compactMap(\.nextResolutionAt).min()
+            let date = snapshot.jobs.filter({
+                $0.state == .queued && !$0.isPaused && resolverTasks[$0.attempt] == nil
+            })
+            .compactMap(\.nextResolutionAt).min()
         else {
             return
         }
@@ -402,6 +404,9 @@ public final class OfflineCoordinator {
                 for (batch, title) in try await store.takeCompletedBatches() {
                     await notifications.completed(id: batch, title: title)
                 }
+            case .failed(let attempt, _)
+            where snapshot.jobs.contains(where: { $0.attempt == attempt && $0.isPaused }):
+                try await requeueEndedPause(attempt)
             case .failed(let attempt, let reason):
                 apply(try await store.update(attempt: attempt, state: .failed, error: reason))
                 transport.acknowledge(attempt)

@@ -23,6 +23,13 @@ struct OfflineDownloadChunk {
         return ranged(request, start: 0, total: total, bounded: bounded)
     }
 
+    /// The request that continues a partial file of `partialBytes` complete bytes, or nil when it cannot continue
+    /// (no known length, or nothing left to fetch): the caller then starts over.
+    static func resuming(_ request: URLRequest, partialBytes: Int64, bounded: Bool = true) -> URLRequest? {
+        guard let total = totalBytes(in: request), partialBytes > 0, partialBytes < total else { return nil }
+        return ranged(request, start: partialBytes, total: total, bounded: bounded)
+    }
+
     private static func ranged(_ request: URLRequest, start: Int64, total: Int64, bounded: Bool) -> URLRequest {
         var next = request
         let end = bounded ? start + min(maximumBytes, total - start) - 1 : total - 1
@@ -53,6 +60,21 @@ struct OfflineDownloadChunk {
             start >= 0, end >= start, end < total, end - start + 1 == fileSize,
             request.value(forHTTPHeaderField: "Range") == "bytes=\(start)-\(end)"
         else { throw OfflineLibraryError.invalidFile }
+        self.start = start
+        self.end = end
+    }
+
+    /// A range finished by a task resumed from resume data: its response describes only the last partial request,
+    /// so the file is checked against the range the original request asked for.
+    init(resumedRequest request: URLRequest, fileSize: Int64) throws {
+        guard let total = Self.totalBytes(in: request), let range = request.value(forHTTPHeaderField: "Range"),
+            range.hasPrefix("bytes=")
+        else { throw OfflineLibraryError.invalidFile }
+        let bounds = range.dropFirst("bytes=".count).split(separator: "-", omittingEmptySubsequences: false)
+        guard bounds.count == 2, let start = Int64(bounds[0]), let end = Int64(bounds[1]),
+            start >= 0, end >= start, end < total, end - start + 1 == fileSize
+        else { throw OfflineLibraryError.invalidFile }
+        self.total = total
         self.start = start
         self.end = end
     }

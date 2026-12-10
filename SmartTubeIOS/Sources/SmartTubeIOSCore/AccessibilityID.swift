@@ -98,6 +98,15 @@ public enum AccessibilityID {
     public static func offlineJob(_ id: UUID) -> String { "offline.job.\(id)" }
     public static func offlineCancel(_ id: UUID) -> String { "offline.cancel.\(id)" }
     public static func offlineRetry(_ id: UUID) -> String { "offline.retry.\(id)" }
+    public static func offlinePause(_ id: UUID) -> String { "offline.pause.\(id)" }
+    public static func offlineResume(_ id: UUID) -> String { "offline.resume.\(id)" }
+    public static var offlineFreeSpace: String { "offline.freeSpace" }
+    public static var offlineLowSpace: String { "offline.lowSpace" }
+    public static var offlineQueueLowSpace: String { "offline.queueLowSpace" }
+    public static var offlineSpaceConfirm: String { "offline.spaceConfirm" }
+    public static var offlineNetworkBanner: String { "offline.networkBanner" }
+    public static var offlineNetworkBannerOpen: String { "offline.networkBanner.open" }
+    public static var offlineNetworkBannerDismiss: String { "offline.networkBanner.dismiss" }
 
     public static var homeChipBar: String { "home.chipBar" }
     public static func homeSectionChip(_ title: String) -> String { "chip.\(title)" }

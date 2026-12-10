@@ -17,7 +17,18 @@ public struct OfflineTotals: Equatable, Sendable {
 public struct OfflineDiskSizes: Equatable, Sendable {
     public var assets: [String: Int64] = [:]
     public var partials: [UUID: Int64] = [:]
+    /// Free space on the library's volume for important (user-initiated) data; nil when the system cannot say.
+    public var freeBytes: Int64?
     public init() {}
+}
+
+/// Whether the device has room for what the library still has to fetch.
+public enum OfflineSpaceCheck: Equatable, Sendable {
+    case enough
+    /// It fits, but less than `OfflineSizes.lowSpaceThreshold` would remain.
+    case low(free: Int64)
+    /// The remaining estimate is larger than the free space.
+    case insufficient(free: Int64, needed: Int64)
 }
 
 /// Size of an unfinished job. `done` is nil until anything is known; `isEstimate` marks a size from the variant list.
@@ -28,6 +39,47 @@ public struct OfflineTransfer: Equatable, Sendable {
 }
 
 public enum OfflineSizes {
+    /// Below this much free space after the queued downloads, the Offline screen and the download sheet warn.
+    public static let lowSpaceThreshold: Int64 = 1_000_000_000
+
+    /// Free space for important data on the volume holding `url` (or its nearest existing parent).
+    public static func freeBytes(at url: URL) -> Int64? {
+        var probe = url
+        while !FileManager.default.fileExists(atPath: probe.path), probe.pathComponents.count > 1 {
+            probe.deleteLastPathComponent()
+        }
+        #if os(tvOS)
+        // tvOS has no important-usage capacity; its plain capacity is the closest reading.
+        let keys: Set<URLResourceKey> = [.volumeAvailableCapacityKey]
+        guard let values = try? probe.resourceValues(forKeys: keys) else { return nil }
+        #else
+        let keys: Set<URLResourceKey> = [.volumeAvailableCapacityForImportantUsageKey, .volumeAvailableCapacityKey]
+        guard let values = try? probe.resourceValues(forKeys: keys) else { return nil }
+        // Important usage counts space the system can purge for a download the person asked for.
+        if let important = values.volumeAvailableCapacityForImportantUsage, important > 0 { return important }
+        #endif
+        return values.volumeAvailableCapacity.map(Int64.init)
+    }
+
+    /// The check before adding `tracks` to the queue: what active jobs still have to fetch plus the new tracks'
+    /// estimates. Measured partials are unknown here, so only the transport's own counters reduce the remainder.
+    public static func queueSpaceCheck(
+        free: Int64?, jobs: [OfflineJob], adding tracks: [OfflineTrack]
+    ) -> OfflineSpaceCheck {
+        let queued = totals(entries: [], jobs: jobs, sizes: OfflineDiskSizes()).remaining
+        let added = tracks.reduce(Int64(0)) { $0 + max(0, $1.estimatedBytes ?? 0) }
+        return spaceCheck(free: free, needed: queued + added)
+    }
+
+    /// Unknown free space never warns: a guess must not block or alarm.
+    public static func spaceCheck(free: Int64?, needed: Int64) -> OfflineSpaceCheck {
+        guard let free else { return .enough }
+        let needed = max(0, needed)
+        if needed > free { return .insufficient(free: free, needed: needed) }
+        if free - needed < lowSpaceThreshold { return .low(free: free) }
+        return .enough
+    }
+
     /// Key of a saved asset in `OfflineDiskSizes.assets`.
     public static func key(videoID: String, trackID: String) -> String { "\(videoID)|\(trackID)" }
 
@@ -111,12 +163,17 @@ public enum OfflineSizes {
 public actor OfflineSizeScanner {
     private let store: OfflineLibraryStore
     private let partialInterval: Duration
+    private let freeSpace: @Sendable (URL) -> Int64?
     private var committed: [String: (token: String, bytes: Int64)] = [:]
     private var partialScan: (at: ContinuousClock.Instant, sizes: [UUID: Int64])?
 
-    public init(store: OfflineLibraryStore, partialInterval: Duration = .seconds(1)) {
+    public init(
+        store: OfflineLibraryStore, partialInterval: Duration = .seconds(1),
+        freeSpace: @escaping @Sendable (URL) -> Int64? = OfflineSizes.freeBytes(at:)
+    ) {
         self.store = store
         self.partialInterval = partialInterval
+        self.freeSpace = freeSpace
     }
 
     public func sizes() async throws -> OfflineDiskSizes {
@@ -139,6 +196,7 @@ public actor OfflineSizeScanner {
             }
         }
         committed = committed.filter { live.contains($0.key) }
+        result.freeBytes = freeSpace(store.directory)
         result.partials = try await partials(active: Set(snapshot.jobs.filter(OfflineSizes.isActive).map(\.attempt)))
         return result
     }

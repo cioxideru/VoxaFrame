@@ -328,6 +328,8 @@ enum AppSymbol {
     static let deleteBackward = "delete.left"
     static let download = "arrow.down.to.line"
     static let retry = "arrow.clockwise"
+    static let pauseDownload = "pause.circle.fill"
+    static let resumeDownload = "play.circle.fill"
     // Watch Later is one clock family: save, remove, the saved mark and the playlist cover.
     static let watchLater = "clock.badge"
     static let removeFromWatchLater = "clock.badge.xmark"
@@ -340,6 +342,8 @@ enum AppSymbol {
     static let checkmarkCircle = "checkmark.circle.fill"
     static let clock = "clock"
     static let hourglass = "hourglass"
+    static let freeSpace = "internaldrive"
+    static let noNetwork = "wifi.slash"
     static let questionCircle = "questionmark.circle"
     static let qrcode = "qrcode"
     static let sourceCode = "chevron.left.forwardslash.chevron.right"

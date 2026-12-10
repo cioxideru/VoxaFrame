@@ -16,6 +16,7 @@ struct OfflineDownloadsSheet: View {
     @State private var coordinator = OfflineCoordinator.shared
     @State private var sizes = OfflineDiskSizes()
     @State private var deletion: OfflineJob?
+    @State private var spaceRequest: OfflineSpaceRequest?
     @Environment(\.dismiss) private var dismiss
     @Environment(\.dynamicTypeSize) private var typeSize
 
@@ -109,6 +110,7 @@ struct OfflineDownloadsSheet: View {
             }
         }
         .offlineSizes($sizes, store: coordinator.store, snapshot: snapshot)
+        .offlineSpaceConfirmation($spaceRequest)
         #if os(macOS)
         .frame(minWidth: 480, idealWidth: 640, minHeight: 400, idealHeight: 600)
         #endif
@@ -132,8 +134,11 @@ struct OfflineDownloadsSheet: View {
                     Image(systemName: OfflinePresentation.part(of: job.track).symbol)
                 }
                 status.label.detail(OfflinePresentation.jobSizeText(job, sizes: sizes))
-                if case .downloading(let progress) = status {
+                switch status {
+                case .downloading(let progress), .paused(let progress):
                     ProgressView(value: progress).accessibilityHidden(true)
+                default:
+                    EmptyView()
                 }
                 if let error = job.error {
                     Text(OfflinePresentation.failureText(error))
@@ -142,6 +147,7 @@ struct OfflineDownloadsSheet: View {
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             HStack(spacing: VFSpace.s8) {
+                pauseAction(job)
                 jobAction(job)
                 Button(role: .destructive) {
                     deletion = job
@@ -168,6 +174,43 @@ struct OfflineDownloadsSheet: View {
         ) { deletion = job }
     }
 
+    @ViewBuilder private func pauseAction(_ job: OfflineJob) -> some View {
+        switch OfflinePresentation.pauseAction(job) {
+        case .pause:
+            Button {
+                guard !isLocked else { return }
+                coordinator.pause(job)
+            } label: {
+                Label {
+                    Text("Pause download", bundle: .module)
+                } icon: {
+                    Image(systemName: AppSymbol.pauseDownload)
+                }
+                .frame(minWidth: offlineIconTarget, minHeight: offlineIconTarget)
+            }
+            .labelStyle(.iconOnly)
+            .disabled(isLocked)
+            .accessibilityIdentifier(AccessibilityID.offlinePause(job.id))
+        case .resume:
+            Button {
+                guard !isLocked else { return }
+                coordinator.resume(job)
+            } label: {
+                Label {
+                    Text("Resume download", bundle: .module)
+                } icon: {
+                    Image(systemName: AppSymbol.resumeDownload)
+                }
+                .frame(minWidth: offlineIconTarget, minHeight: offlineIconTarget)
+            }
+            .labelStyle(.iconOnly)
+            .disabled(isLocked)
+            .accessibilityIdentifier(AccessibilityID.offlineResume(job.id))
+        case nil:
+            EmptyView()
+        }
+    }
+
     @ViewBuilder private func jobAction(_ job: OfflineJob) -> some View {
         switch OfflinePresentation.action(job) {
         case .cancel:
@@ -188,7 +231,9 @@ struct OfflineDownloadsSheet: View {
         case .retry:
             Button {
                 guard !isLocked else { return }
-                coordinator.retry(job)
+                spaceRequest = OfflineSpaceRequest.gate([job.track], coordinator: coordinator) {
+                    coordinator.retry(job)
+                }
             } label: {
                 Text("Try Again", bundle: .module)
             }

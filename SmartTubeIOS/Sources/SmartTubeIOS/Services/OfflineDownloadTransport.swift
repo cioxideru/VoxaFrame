@@ -19,6 +19,12 @@ protocol OfflineTransporting: Sendable {
     func cancel(_ attempt: UUID) async
     func acknowledge(_ attempt: UUID)
     func setYielding(_ yielding: Bool) async
+    /// Holds one attempt's transfer until resumed; playback yielding never resumes a paused attempt. Pausing a
+    /// running direct file parks it: it returns only after resume data is on disk and the cancelled task's
+    /// completion has been handled, so the caller can requeue the job without racing that callback.
+    @discardableResult func setPaused(_ attempt: UUID, paused: Bool) async -> OfflinePauseOutcome
+    /// Replaces every pause with `attempts` (the durable paused jobs) and suspends or resumes tasks to match.
+    func setPausedAttempts(_ attempts: Set<UUID>) async
     func setForeground(_ foreground: Bool)
 }
 
@@ -48,7 +54,12 @@ final class OfflineDownloadTransport: NSObject, OfflineTransporting, URLSessionD
     #endif
     private var pressureYielding = false
     private var pressureRevision: UInt64 = 0
+    private var pausedAttempts: Set<UUID> = []
     private var stagingErrors: [UUID: String] = [:]
+    /// Paused direct files whose task is being cancelled for resume data; their completion is not a failure.
+    private let parking = OfflineParkingLedger()
+    /// Attempts continuing from resume data, with the fresh request to fall back to if that fails.
+    private var resumedFromData: [UUID: URLRequest] = [:]
 
     init(directory: URL) {
         self.directory = directory
@@ -106,8 +117,15 @@ final class OfflineDownloadTransport: NSObject, OfflineTransporting, URLSessionD
         } else {
             var request = URLRequest(url: source.url)
             request.setValue(source.userAgent, forHTTPHeaderField: "User-Agent")
+            let prepared = completionLock.withLock { continuing(request, attempt: attempt, bounded: allowsChunking) }
+            let resumeURL = Self.resumeDataURL(attempt, in: directory)
+            let resumeData = try? Data(contentsOf: resumeURL)
+            // The resume data now belongs to the task; a later relaunch must not reuse a half-consumed copy.
+            try? FileManager.default.removeItem(at: resumeURL)
             task = completionLock.withLock {
-                files.downloadTask(with: OfflineDownloadChunk.prepare(request, bounded: allowsChunking))
+                guard let resumeData else { return files.downloadTask(with: prepared) }
+                resumedFromData[attempt] = prepared
+                return files.downloadTask(withResumeData: resumeData)
             }
         }
         completionLock.withLock {
@@ -116,7 +134,7 @@ final class OfflineDownloadTransport: NSObject, OfflineTransporting, URLSessionD
             task.priority = URLSessionTask.lowPriority
             if cancelledAttempts.contains(attempt) {
                 task.cancel()
-            } else if !pressureYielding {
+            } else if !pressureYielding, !pausedAttempts.contains(attempt) {
                 task.resume()
             }
         }
@@ -269,6 +287,7 @@ final class OfflineDownloadTransport: NSObject, OfflineTransporting, URLSessionD
         completionLock.withLock {
             retainedAttempts.remove(attempt)
             cancelledAttempts.remove(attempt)
+            pausedAttempts.remove(attempt)
         }
     }
 
@@ -279,22 +298,6 @@ final class OfflineDownloadTransport: NSObject, OfflineTransporting, URLSessionD
         completionLock.withLock {
             // An unstarted queued job has no terminal callback; active ranges keep cancellation until it arrives.
             if tasks.isEmpty, !retainedAttempts.contains(attempt) { cancelledAttempts.remove(attempt) }
-        }
-    }
-
-    func setYielding(_ yielding: Bool) async {
-        let revision = completionLock.withLock {
-            pressureYielding = yielding
-            pressureRevision += 1
-            return pressureRevision
-        }
-        let tasks = await allTasks()
-        completionLock.withLock {
-            guard revision == pressureRevision else { return }
-            for task in tasks {
-                if yielding, task.state == .running { task.suspend() }
-                if !yielding, task.state == .suspended { task.resume() }
-            }
         }
     }
 
@@ -325,7 +328,11 @@ final class OfflineDownloadTransport: NSObject, OfflineTransporting, URLSessionD
             if let request = downloadTask.originalRequest, request.value(forHTTPHeaderField: "Range") != nil,
                 let response = downloadTask.response as? HTTPURLResponse
             {
-                let chunk = try OfflineDownloadChunk(response: response, request: request, fileSize: Int64(size))
+                // A task resumed from data reports the last partial response; the file holds the whole range.
+                let chunk =
+                    completionLock.withLock({ resumedFromData[id] != nil })
+                    ? try OfflineDownloadChunk(resumedRequest: request, fileSize: Int64(size))
+                    : try OfflineDownloadChunk(response: response, request: request, fileSize: Int64(size))
                 try OfflineTransferReceipt(attempt: id, url: destination, systemPackage: false, isPartial: true)
                     .persist(in: directory)
                 try chunk.append(location, to: destination)
@@ -347,6 +354,7 @@ final class OfflineDownloadTransport: NSObject, OfflineTransporting, URLSessionD
 
     func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
         guard let id = task.taskDescription.flatMap(UUID.init(uuidString:)) else { return }
+        if completeParking(id, error: error) || fallBackFromResumeData(id, error: error) { return }
         let next = nextChunks.removeValue(forKey: id)
         if error == nil, stagingErrors[id] == nil, let next {
             let continued = completionLock.withLock {
@@ -358,7 +366,7 @@ final class OfflineDownloadTransport: NSObject, OfflineTransporting, URLSessionD
                 let chunk = files.downloadTask(with: request)
                 chunk.taskDescription = id.uuidString
                 chunk.priority = URLSessionTask.lowPriority
-                if !pressureYielding { chunk.resume() }
+                if !pressureYielding, !pausedAttempts.contains(id) { chunk.resume() }
                 return true
             }
             if continued { return }
@@ -391,7 +399,11 @@ final class OfflineDownloadTransport: NSObject, OfflineTransporting, URLSessionD
             stagingErrors.removeValue(forKey: id) ?? diagnostic
             ?? (cancelled ? "Download cancelled." : nil)
         if let failure {
-            if let staged { discardStaged(staged, attempt: id) }
+            // A paused direct file keeps its complete ranges and partial receipt when the system ends its task;
+            // the coordinator requeues the job and the next start continues after them.
+            let keepsPartial =
+                !cancelled && staged?.1 == false && completionLock.withLock { pausedAttempts.contains(id) }
+            if let staged, !keepsPartial { discardStaged(staged, attempt: id) }
             continuation.yield(.failed(id, failure))
         } else if let staged {
             do {
@@ -432,6 +444,145 @@ final class OfflineDownloadTransport: NSObject, OfflineTransporting, URLSessionD
 
     func urlSessionDidFinishEvents(forBackgroundURLSession session: URLSession) {
         if let id = session.configuration.identifier { continuation.yield(.drained(id)) }
+    }
+}
+
+/// Pauses, playback yielding and continuing kept partial files. Same file: these read the transport's locked state.
+extension OfflineDownloadTransport {
+    func setYielding(_ yielding: Bool) async {
+        let revision = completionLock.withLock {
+            pressureYielding = yielding
+            pressureRevision += 1
+            return pressureRevision
+        }
+        let tasks = await allTasks()
+        completionLock.withLock {
+            guard revision == pressureRevision else { return }
+            for task in tasks {
+                if yielding, task.state == .running { task.suspend() }
+                if !yielding, task.state == .suspended, !Self.isPaused(task, in: pausedAttempts) { task.resume() }
+            }
+        }
+    }
+
+    func setPaused(_ attempt: UUID, paused: Bool) async -> OfflinePauseOutcome {
+        completionLock.withLock {
+            if paused { pausedAttempts.insert(attempt) } else { pausedAttempts.remove(attempt) }
+        }
+        let tasks = await allTasks().filter { $0.taskDescription == attempt.uuidString }
+        // A direct file is parked: its unfinished request becomes resume data on disk, so a relaunch that loses the
+        // system task loses nothing already fetched. HLS packages have no resume data and are suspended instead.
+        let downloads = tasks.compactMap { $0 as? URLSessionDownloadTask }
+        if paused, !downloads.isEmpty { return await park(attempt, downloads) }
+        completionLock.withLock {
+            // A later call wins: act only while the recorded intent still matches this one.
+            guard pausedAttempts.contains(attempt) == paused else { return }
+            for task in tasks {
+                if paused, task.state == .running { task.suspend() }
+                if !paused, !pressureYielding, task.state == .suspended { task.resume() }
+            }
+        }
+        return .held
+    }
+
+    /// Cancel for resume data, persist it, then wait for the cancelled task's completion. Resume data survives
+    /// only when the result is `.parked`; a cancel or a normal finish meanwhile removes it.
+    private func park(_ attempt: UUID, _ downloads: [URLSessionDownloadTask]) async -> OfflinePauseOutcome {
+        let resumeURL = Self.resumeDataURL(attempt, in: directory)
+        var outcome = OfflinePauseOutcome.held
+        for download in downloads {
+            parking.begin(attempt)
+            let data = await download.cancelByProducingResumeData()
+            if let data, !completionLock.withLock({ cancelledAttempts.contains(attempt) }) {
+                do {
+                    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+                    try data.write(to: resumeURL, options: .atomic)
+                } catch {
+                    offlineTransportLog.error(
+                        "Could not keep resume data: \(error.localizedDescription, privacy: .public)")
+                }
+            }
+            outcome = await parking.wait(attempt)
+        }
+        if outcome != .parked { try? FileManager.default.removeItem(at: resumeURL) }
+        return outcome
+    }
+
+    /// Where a parked attempt's resume data lives; named by the attempt so library removal deletes it with the job.
+    static func resumeDataURL(_ attempt: UUID, in directory: URL) -> URL {
+        OfflineTransferReceipt.resumeDataLocation(attempt, in: directory)
+    }
+
+    /// The completion of a task cancelled for parking: keep the staged ranges and report nothing; `park` returns
+    /// `.parked`. A cancel by the person meanwhile, or a task that finished on its own, completes the ordinary way:
+    /// a cancelled attempt's staged files are discarded there and `park` removes its resume data.
+    private func completeParking(_ id: UUID, error: Error?) -> Bool {
+        let cancelled = completionLock.withLock { cancelledAttempts.contains(id) }
+        guard parking.complete(id, error: error, cancelled: cancelled) == .parked else { return false }
+        nextChunks[id] = nil
+        finished[id] = nil
+        stagingErrors[id] = nil
+        videoSizes[id] = nil
+        lastProgress[id] = nil
+        completionLock.withLock {
+            retainedAttempts.remove(id)
+            resumedFromData[id] = nil
+        }
+        return true
+    }
+
+    /// Resume data can outlive its signed URL: when continuing from it fails, start once more from the fresh request
+    /// after the complete ranges instead of failing the job.
+    private func fallBackFromResumeData(_ id: UUID, error: Error?) -> Bool {
+        let failed = error != nil || stagingErrors[id] != nil
+        let fallback = completionLock.withLock { () -> URLRequest? in
+            let request = resumedFromData.removeValue(forKey: id)
+            return failed && !cancelledAttempts.contains(id) ? request : nil
+        }
+        guard let fallback else { return false }
+        offlineTransportLog.notice("Resume data failed; continuing from the kept ranges")
+        stagingErrors[id] = nil
+        nextChunks[id] = nil
+        lastProgress[id] = nil
+        completionLock.withLock {
+            let task = files.downloadTask(with: continuing(fallback, attempt: id, bounded: allowsChunking))
+            task.taskDescription = id.uuidString
+            task.priority = URLSessionTask.lowPriority
+            if !pressureYielding, !pausedAttempts.contains(id) { task.resume() }
+        }
+        return true
+    }
+
+    func setPausedAttempts(_ attempts: Set<UUID>) async {
+        completionLock.withLock { pausedAttempts = attempts }
+        let tasks = await allTasks()
+        completionLock.withLock {
+            guard pausedAttempts == attempts else { return }
+            for task in tasks {
+                let paused = Self.isPaused(task, in: attempts)
+                if paused, task.state == .running { task.suspend() }
+                if !paused, !pressureYielding, task.state == .suspended { task.resume() }
+            }
+        }
+    }
+
+    private static func isPaused(_ task: URLSessionTask, in paused: Set<UUID>) -> Bool {
+        task.taskDescription.flatMap(UUID.init(uuidString:)).map(paused.contains) ?? false
+    }
+
+    /// A paused job kept across a relaunch has complete ranges in `<attempt>.mp4`: continue after them. A partial
+    /// file that cannot be continued is removed, so the first range starts a fresh file.
+    private func continuing(_ request: URLRequest, attempt: UUID, bounded: Bool) -> URLRequest {
+        let partial = directory.appendingPathComponent("\(attempt.uuidString).mp4")
+        guard let size = (try? partial.resourceValues(forKeys: [.fileSizeKey]))?.fileSize, size > 0 else {
+            return OfflineDownloadChunk.prepare(request, bounded: bounded)
+        }
+        if let resumed = OfflineDownloadChunk.resuming(request, partialBytes: Int64(size), bounded: bounded) {
+            offlineTransportLog.notice("Continuing a kept partial download at \(size) bytes")
+            return resumed
+        }
+        try? FileManager.default.removeItem(at: partial)
+        return OfflineDownloadChunk.prepare(request, bounded: bounded)
     }
 }
 

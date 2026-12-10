@@ -21,14 +21,18 @@ enum OfflinePresentation {
 
     /// A job's visible status. Waiting for translation is a queued job whose resolution was deferred.
     enum JobStatus: Equatable {
-        case queued, waitingForTranslation, resolving, downloading(Double), completed, failed, cancelled
+        case queued, waitingForTranslation, resolving, downloading(Double), paused(Double), pausedStartsOver
+        case completed, failed, cancelled
     }
 
     /// The one action a job row offers besides Delete task and files, which every job has.
     enum JobAction: Equatable { case cancel, retry, none }
 
+    /// Pause or Resume, offered beside Cancel on every unfinished job.
+    enum PauseAction: Equatable { case pause, resume }
+
     /// Badge of a library row: what this video's jobs are doing, otherwise whether it can play.
-    enum EntryStatus: Equatable { case downloading(Double), preparing, queued, failed, ready, notReady }
+    enum EntryStatus: Equatable { case downloading(Double), paused, preparing, queued, failed, ready, notReady }
 
     /// A kind of saved file, in display order.
     enum Part: CaseIterable, Hashable { case video, audio, translation }
@@ -36,7 +40,11 @@ enum OfflinePresentation {
     enum PageState: Equatable { case loading, storageError(String), empty, content }
 
     static func status(_ job: OfflineJob) -> JobStatus {
-        switch job.state {
+        if job.isPaused, OfflineSizes.isActive(job) {
+            if job.restartsFromBeginning == true { return .pausedStartsOver }
+            return .paused(job.state == .downloading || job.progress > 0 ? job.progress : 0)
+        }
+        return switch job.state {
         case .queued: job.nextResolutionAt == nil ? .queued : .waitingForTranslation
         case .resolving: .resolving
         case .downloading: .downloading(job.progress)
@@ -52,6 +60,11 @@ enum OfflinePresentation {
         case .failed, .cancelled: .retry
         case .completed: .none
         }
+    }
+
+    static func pauseAction(_ job: OfflineJob) -> PauseAction? {
+        guard OfflineSizes.isActive(job) else { return nil }
+        return job.isPaused ? .resume : .pause
     }
 
     enum DownloadFilter: String, CaseIterable, Identifiable {
@@ -210,7 +223,7 @@ enum OfflinePresentation {
 
     /// The player only takes the network while it starts or rebuffers; say so only when a download is waiting.
     static func showsYieldNotice(isYielding: Bool, jobs: [OfflineJob]) -> Bool {
-        isYielding && jobs.contains { [.queued, .resolving, .downloading].contains($0.state) }
+        isYielding && jobs.contains { !$0.isPaused && [.queued, .resolving, .downloading].contains($0.state) }
     }
 
     /// The player's Offline quick button: saved wins (library entry or a local playback source), then queued;
@@ -229,7 +242,10 @@ enum OfflinePresentation {
 
     static func entryStatus(_ entry: OfflineEntry, jobs: [OfflineJob]) -> EntryStatus {
         let own = jobs.filter { $0.videoID == entry.id }
-        if let job = own.first(where: { $0.state == .downloading }) { return .downloading(job.progress) }
+        if let job = own.first(where: { $0.state == .downloading && !$0.isPaused }) {
+            return .downloading(job.progress)
+        }
+        if own.contains(where: { $0.isPaused && OfflineSizes.isActive($0) }) { return .paused }
         if own.contains(where: { $0.state == .resolving }) { return .preparing }
         if own.contains(where: { $0.state == .queued }) { return .queued }
         if own.contains(where: { $0.state == .failed }) { return .failed }
@@ -257,6 +273,22 @@ enum OfflinePresentation {
         case .video, .hls: .video
         case .audio: .audio
         case .translation: .translation
+        }
+    }
+
+    /// The low-space sentence for the Offline screen and the download sheet; nil when there is room.
+    static func spaceWarning(_ check: OfflineSpaceCheck) -> String? {
+        switch check {
+        case .enough:
+            nil
+        case .low(let free):
+            String(
+                localized: "Storage is almost full: \(bytesText(free)) free. Downloads stop when the device is full.",
+                bundle: .module)
+        case .insufficient(let free, let needed):
+            String(
+                localized: "Not enough storage: downloads need about \(bytesText(needed)), \(bytesText(free)) free.",
+                bundle: .module)
         }
     }
 
