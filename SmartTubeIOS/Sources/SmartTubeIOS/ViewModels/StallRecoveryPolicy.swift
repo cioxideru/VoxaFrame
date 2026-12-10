@@ -43,10 +43,10 @@ struct StallWaitTracker: Sendable {
     }
 
     mutating func decide(now: TimeInterval, networkAvailable: Bool, sample: StallProgressSample) -> Decision {
-        if sample.showsProgress(since: lastSample) {
-            lastSample = sample
-            lastProgressAt = now
-        }
+        if sample.showsProgress(since: lastSample) { lastProgressAt = now }
+        // Compare the next sample with this one, even when it shrank (a seek or an evicted range): refilling
+        // from a lower level is still progress.
+        lastSample = sample
         guard networkAvailable else {
             // The no-progress window restarts when the path comes back.
             lastProgressAt = now

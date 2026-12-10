@@ -123,6 +123,18 @@ struct WeakNetworkStallRecoveryTests {
         #expect(world.time == 40 + PlaybackTuning.stallNoProgressTimeout)
     }
 
+    @Test("Loaded ranges shrink, then refill without byte counts: still waiting while they grow")
+    func waitsWhileRangesRefillAfterShrinking() async {
+        let world = FakeStallWorld()
+        // 60 s loaded, evicted down to 20 s at t=3, then refilled by 1 s per second until t=40.
+        world.sample = { time in
+            guard time >= 3 else { return sample(loaded: 60) }
+            return sample(loaded: 20 + min(time, 40) - 3)
+        }
+        #expect(await world.wait())
+        #expect(world.time == 40 + PlaybackTuning.stallNoProgressTimeout)
+    }
+
     @Test("A downloaded file stalling offline recovers right after the self-heal delay")
     func localFileIgnoresNetwork() async {
         let world = FakeStallWorld()
