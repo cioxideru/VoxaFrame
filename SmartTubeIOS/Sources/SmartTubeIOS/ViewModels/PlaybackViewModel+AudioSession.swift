@@ -65,6 +65,7 @@ extension PlaybackViewModel {
     /// Synchronous UI/remote entry points share this one cancellable task owner.
     func requestAudioPlayback() {
         guard player.currentItem != nil else { return }
+        if reloadDeferredPlayerForPlayback() { return }
         player.pause()
         voiceOver.pauseAudio()
         isPlaying = false

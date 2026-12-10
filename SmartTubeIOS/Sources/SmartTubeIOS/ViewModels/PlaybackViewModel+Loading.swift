@@ -15,6 +15,7 @@ extension PlaybackViewModel {
 
     public func load(video: Video, incognito: Bool = false) {
         parkedResourceCleanup.cancel()
+        rebuildDeferredPlayerBeforeLoad(of: video)
         playerLog.notice(
             "[load] load() called — id=\(video.id) currentVideo=\(self.currentVideo?.id ?? "nil") isLoading=\(self.isLoading) player.item=\(self.player.currentItem != nil)"
         )
@@ -231,7 +232,10 @@ extension PlaybackViewModel {
         guard let video = currentVideo else { return }
         prepareRetryAfterMediaServicesReset()
         loadTask?.cancel()
+        // The per-video translation choice belongs to the video, not to the failed attempt.
+        let voiceOverChoice = voiceOverOverride
         resetPlaybackForLoad(video: video, incognito: isIncognito)
+        voiceOverOverride = voiceOverChoice
         isLoading = true
         loadTask = Task { [weak self] in
             guard let self else { return }

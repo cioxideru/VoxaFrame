@@ -44,6 +44,18 @@ private final class PlayerFactoryProbe {
     }
 }
 
+/// Counts native configure/activate calls of the fake audio session driver.
+private final class SessionDriverLog: @unchecked Sendable {
+    private let lock = NSLock()
+    private var events: [String] = []
+    var snapshot: [String] { lock.withLock { events } }
+    var driver: PlaybackAudioSession.Driver {
+        .init(
+            configure: { self.lock.withLock { self.events.append("configure") } },
+            setActive: { active in self.lock.withLock { self.events.append(active ? "activate" : "deactivate") } })
+    }
+}
+
 @Suite("Media services reset recovery (PLAN-0057)")
 @MainActor
 struct MediaServicesResetTests {
@@ -54,9 +66,12 @@ struct MediaServicesResetTests {
         return condition()
     }
 
-    private func model(factory: PlayerFactoryProbe) -> PlaybackViewModel {
+    private func model(
+        factory: PlayerFactoryProbe,
+        session: PlaybackAudioSession = PlaybackAudioSession(driver: .init(configure: {}, setActive: { _ in }))
+    ) -> PlaybackViewModel {
         let model = PlaybackViewModel()
-        model.audioSession = PlaybackAudioSession(driver: .init(configure: {}, setActive: { _ in }))
+        model.audioSession = session
         model.mediaServicesReset.makePlayer = factory.make
         return model
     }
@@ -71,21 +86,30 @@ struct MediaServicesResetTests {
         let model: PlaybackViewModel
         let media: FreshLocalMedia
         let store: VideoStateStore
+
+        /// The latest local item is on the player and playback was started.
+        @MainActor var isPlayingLatest: Bool {
+            model.player.currentItem != nil && model.player.currentItem === media.latest && !model.isLoading
+                && model.isPlaying
+        }
     }
 
     /// Plays a downloaded video from `position` through the local path (no network).
     private func playing(
-        _ video: Video, at position: TimeInterval, factory: PlayerFactoryProbe
+        _ video: Video, at position: TimeInterval, factory: PlayerFactoryProbe,
+        session: PlaybackAudioSession = PlaybackAudioSession(driver: .init(configure: {}, setActive: { _ in }))
     ) async -> Playing {
         let store = VideoStateStore(suiteName: "test-\(UUID().uuidString)")
         await store.save(videoId: video.id, position: position, duration: 60)
-        let model = model(factory: factory)
+        let model = model(factory: factory, session: session)
         let media = FreshLocalMedia()
         model.offlineMedia = media
         model.offlineSponsor = NoStoredSponsorSegments()
         model.videoStates = store
         model.load(video: video, incognito: true)
-        return Playing(model: model, media: media, store: store)
+        let started = Playing(model: model, media: media, store: store)
+        _ = await eventually { started.isPlayingLatest && model.currentTime == position }
+        return started
     }
 
     @Test("The reset error is recognised directly and as an underlying error")
@@ -102,22 +126,42 @@ struct MediaServicesResetTests {
         #expect(!PlaybackViewModel.isMediaServicesReset(nil))
     }
 
-    @Test("A player failed by the reset is replaced, with a fresh voice-over player")
-    func failedPlayerIsReplaced() {
+    @Test("A reset marks the audio session: the next activation configures and activates again")
+    func resetReconfiguresAudioSession() async throws {
+        let log = SessionDriverLog()
+        let session = PlaybackAudioSession(driver: log.driver)
+        let id = session.begin()
+        #expect(try await session.activate(id))
+        session.markMediaServicesReset()
+        #expect(try await session.activate(id))
+        #expect(log.snapshot == ["configure", "activate", "configure", "activate"])
+        // The mark is consumed: an ordinary repeat activation is still a no-op.
+        #expect(try await session.activate(id))
+        #expect(log.snapshot.count == 4)
+    }
+
+    @Test("A playing player's error replaces it and the voice-over player, then reloads at its position")
+    func playingPlayerRecoversAtPosition() async {
         let factory = PlayerFactoryProbe()
-        let model = model(factory: factory)
+        let video = downloadedVideo("mediareset1")
+        let started = await playing(video, at: 30, factory: factory)
+        let model = started.model
         defer { model.stop() }
-        model.installPlayer(ResetFailedPlayer())
+        #expect(started.isPlayingLatest)
         let voicePlayer = model.voiceOver.testVoicePlayer
+        // The stored watch state differs: the reload must resume where playback was, not there.
+        await started.store.save(videoId: video.id, position: 50, duration: 60)
 
-        model.mediaServicesStatusChanged(of: model.player)
+        model.handleMediaServicesReset(failedPlayer: model.player)
 
-        #expect(factory.made.count == 1)
         #expect(model.player === factory.made.first)
         #expect(model.player.allowsExternalPlayback)
         #expect(model.qualityManager.player === model.player)
         #expect(model.voiceOver.testVoicePlayer !== voicePlayer)
-        #expect(model.voiceOver.state == .idle)
+        #expect(await eventually { started.isPlayingLatest })
+        #expect(await eventually { model.currentTime == 30 })
+        #expect(started.media.items.count == 2)
+        #expect(model.error == nil)
     }
 
     @Test("A late report from a player already replaced changes nothing")
@@ -131,48 +175,44 @@ struct MediaServicesResetTests {
 
         #expect(factory.made.isEmpty)
         #expect(model.player === current)
+        #expect(!model.mediaServicesReset.needsRebuild)
     }
 
-    @Test("Recovery reloads the current video on the new player at the position it had reached")
-    func reloadsAtCurrentPosition() async {
+    @Test(
+        "The notification and the player's error of one reset recover once, in either order",
+        arguments: [true, false])
+    func oneResetRecoversOnce(errorFirst: Bool) async {
         let factory = PlayerFactoryProbe()
-        let video = downloadedVideo("mediareset1")
-        let session = await playing(video, at: 30, factory: factory)
-        let (model, media, store) = (session.model, session.media, session.store)
+        let started = await playing(downloadedVideo("mediareset-order-\(errorFirst)"), at: 30, factory: factory)
+        let model = started.model
         defer { model.stop() }
-        #expect(
-            await eventually {
-                model.player.currentItem != nil && model.player.currentItem === media.latest && model.currentTime == 30
-            })
-        // The stored watch state differs: the reload must resume where playback was, not there.
-        await store.save(videoId: video.id, position: 50, duration: 60)
+        let dead = model.player
 
-        model.handleMediaServicesReset(failedPlayer: nil)
+        if errorFirst {
+            model.handleMediaServicesReset(failedPlayer: dead)
+            model.handleMediaServicesReset(failedPlayer: nil)
+        } else {
+            model.handleMediaServicesReset(failedPlayer: nil)
+            model.handleMediaServicesReset(failedPlayer: dead)
+        }
 
+        #expect(factory.made.count == 1)
         #expect(model.player === factory.made.first)
-        #expect(
-            await eventually {
-                model.player.currentItem != nil && model.player.currentItem === media.latest && !model.isLoading
-            })
-        #expect(await eventually { model.currentTime == 30 })
-        #expect(media.items.count == 2)
         #expect(model.error == nil)
+        #expect(await eventually { started.isPlayingLatest })
+        #expect(started.media.items.count == 2)
+        #expect(model.mediaServicesReset.unconfirmedRecoveries == 0)
     }
 
-    @Test("A second reset before playback recovers shows Try Again, which rebuilds and reloads")
+    @Test("A second failure before playback recovers shows Try Again, which rebuilds and reloads")
     func repeatedResetAsksTheUser() async {
         let factory = PlayerFactoryProbe()
-        let video = downloadedVideo("mediareset2")
-        let session = await playing(video, at: 30, factory: factory)
-        let (model, media) = (session.model, session.media)
+        let started = await playing(downloadedVideo("mediareset2"), at: 30, factory: factory)
+        let model = started.model
         defer { model.stop() }
-        #expect(
-            await eventually {
-                model.player.currentItem != nil && model.player.currentItem === media.latest && !model.isLoading
-            })
         model.mediaServicesReset.unconfirmedRecoveries = MediaServicesResetRecovery.maxAutomaticRecoveries
 
-        model.handleMediaServicesReset(failedPlayer: nil)
+        model.handleMediaServicesReset(failedPlayer: model.player)
 
         #expect(model.error is MediaServicesResetError)
         #expect(!model.isLoading)
@@ -184,30 +224,114 @@ struct MediaServicesResetTests {
         #expect(factory.made.count == 2)
         #expect(model.player === factory.made.last)
         #expect(model.mediaServicesReset.unconfirmedRecoveries == 0)
-        #expect(
-            await eventually {
-                model.player.currentItem != nil && model.player.currentItem === media.latest && !model.isLoading
-            })
+        #expect(await eventually { started.isPlayingLatest })
         #expect(await eventually { model.currentTime == 30 })
         #expect(model.error == nil)
     }
 
-    @Test("Without a video the reset only rebuilds the player")
-    func idleModelOnlyRebuilds() {
+    @Test("A stopped player stays stopped while the active one recovers; it is rebuilt on its next load")
+    func stoppedPlayerWaitsWhileActiveRecovers() async {
+        let shared = PlaybackAudioSession(driver: .init(configure: {}, setActive: { _ in }))
+        let stoppedFactory = PlayerFactoryProbe()
+        let activeFactory = PlayerFactoryProbe()
+        let regular = downloadedVideo("mediareset-stopped")
+        let stopped = await playing(regular, at: 30, factory: stoppedFactory, session: shared)
+        stopped.model.stop()
+        let active = await playing(
+            downloadedVideo("mediareset-active"), at: 20, factory: activeFactory, session: shared)
+        defer {
+            stopped.model.stop()
+            active.model.stop()
+        }
+        #expect(active.isPlayingLatest)
+        let stoppedPlayer = stopped.model.player
+
+        stopped.model.handleMediaServicesReset(failedPlayer: nil)
+        active.model.handleMediaServicesReset(failedPlayer: nil)
+
+        #expect(stoppedFactory.made.isEmpty)
+        #expect(stopped.model.player === stoppedPlayer)
+        #expect(stopped.model.mediaServicesReset.needsRebuild)
+        #expect(!stopped.model.isLoading && !stopped.model.isPlaying)
+        #expect(stopped.media.items.count == 1)
+        #expect(await eventually { active.isPlayingLatest })
+        #expect(active.model.ownsPlaybackAudioSession)
+        #expect(!stopped.model.ownsPlaybackAudioSession)
+        #expect(stopped.media.items.count == 1)
+
+        stopped.model.load(video: regular, incognito: true)
+
+        #expect(stoppedFactory.made.count == 1)
+        #expect(stopped.model.player === stoppedFactory.made.first)
+        #expect(await eventually { stopped.isPlayingLatest })
+        #expect(await eventually { stopped.model.currentTime == 30 })
+        #expect(!active.model.ownsPlaybackAudioSession)
+    }
+
+    @Test("A paused player stays paused at its position; Play rebuilds it and resumes there")
+    func pausedPlayerResumesOnPlay() async {
         let factory = PlayerFactoryProbe()
-        let model = model(factory: factory)
+        let started = await playing(downloadedVideo("mediareset-paused"), at: 30, factory: factory)
+        let model = started.model
         defer { model.stop() }
+        model.togglePlayPause()
+        #expect(!model.isPlaying)
+        let pausedItem = model.player.currentItem
 
         model.handleMediaServicesReset(failedPlayer: nil)
 
-        #expect(model.player === factory.made.first)
+        #expect(factory.made.isEmpty)
+        #expect(model.player.currentItem === pausedItem)
+        #expect(!model.isPlaying && !model.isLoading)
+        #expect(model.currentTime == 30)
+
+        model.togglePlayPause()
+
+        #expect(factory.made.count == 1)
+        #expect(await eventually { started.isPlayingLatest })
+        #expect(await eventually { model.currentTime == 30 })
+        #expect(started.media.items.count == 2)
+    }
+
+    @Test("Recovery and Try Again keep the per-video translation choice", arguments: [true, false])
+    func translationChoiceSurvives(choice: Bool) async {
+        let factory = PlayerFactoryProbe()
+        let started = await playing(downloadedVideo("mediareset-vot-\(choice)"), at: 30, factory: factory)
+        let model = started.model
+        defer { model.stop() }
+        model.voiceOverOverride = choice
+
+        model.handleMediaServicesReset(failedPlayer: model.player)
+
+        #expect(model.voiceOverOverride == choice)
+        #expect(await eventually { started.isPlayingLatest })
+        #expect(model.voiceOverOverride == choice)
+
+        model.error = MediaServicesResetError()
+        model.retryLoad()
+
+        #expect(model.voiceOverOverride == choice)
+        #expect(factory.made.count == 2)
+    }
+
+    @Test("Without a video the rebuild waits until the player is used")
+    func idleModelDefersRebuild() {
+        let factory = PlayerFactoryProbe()
+        let model = model(factory: factory)
+        defer { model.stop() }
+        model.installPlayer(ResetFailedPlayer())
+
+        model.mediaServicesStatusChanged(of: model.player)
+
+        #expect(factory.made.isEmpty)
+        #expect(model.mediaServicesReset.needsRebuild)
         #expect(!model.isLoading)
         #expect(model.error == nil)
     }
 
     #if canImport(UIKit)
-    @Test("The audio session's reset notification triggers the rebuild")
-    func notificationTriggersRebuild() async {
+    @Test("The audio session's reset notification reaches the player")
+    func notificationReachesPlayer() async {
         let factory = PlayerFactoryProbe()
         let model = model(factory: factory)
         defer { model.stop() }
@@ -216,8 +340,8 @@ struct MediaServicesResetTests {
 
         center.post(name: AVAudioSession.mediaServicesWereResetNotification, object: nil)
 
-        #expect(await eventually { factory.made.count == 1 })
-        #expect(model.player === factory.made.first)
+        #expect(await eventually { model.mediaServicesReset.needsRebuild })
+        #expect(factory.made.isEmpty)
     }
     #endif
 }
