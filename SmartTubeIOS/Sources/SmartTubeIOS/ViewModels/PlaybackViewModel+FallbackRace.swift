@@ -126,6 +126,7 @@ extension PlaybackViewModel {
                 playerLog.notice("[benchmark] readyToPlay — BotGuardWV/proxy-HLS — videoId=\(video.id)")
                 timeToPlayMs = Int(Date().timeIntervalSince(videoLoadStartedAt) * 1000)
                 playerLog.notice("[BotGuardWV] ✅ Path A won — proxy HLS")
+                proxyItem.releaseStartupForwardBuffer()
                 return true
             case .failed:
                 playerLog.notice(
