@@ -134,4 +134,85 @@ struct PhoneCallInterruptionNotificationTests {
         #expect(resumed, "Expected isPlaying=true and isHandlingAudioInterruption=false after .ended with shouldResume")
     }
 }
+
+/// `stop()` removes the interruption and route-change observers; reopening the same (persistent) player must add
+/// them again, or calls, Siri and unplugged headphones stop pausing it (PLAN-0057).
+@Suite("Audio-session observers after stop and reopen (PLAN-0057)")
+@MainActor
+struct AudioSessionObserversAfterStopTests {
+
+    private final class ReadyItem: AVPlayerItem {
+        override var status: AVPlayerItem.Status { .readyToPlay }
+    }
+
+    private func reopenedPlayer(center: NotificationCenter) async -> PlaybackViewModel {
+        let video = Video(id: "reopen", title: "Title", channelTitle: "Channel", duration: 300)
+        let vm = PlaybackViewModel(remoteCommands: RemoteCommandRegistry())
+        vm.audioSession = PlaybackAudioSession(driver: .init(configure: {}, setActive: { _ in }))
+        vm.setupAudioSessionObserver(center: center)
+        vm.currentVideo = video
+        vm.player.replaceCurrentItem(with: ReadyItem(asset: AVMutableComposition()))
+        vm.stop()
+        #expect(vm.audioSessionObserver == nil)
+        #expect(vm.routeChangeObserver == nil)
+        vm.load(video: video, incognito: vm.isIncognito)
+        #expect(vm.parkedVideoId == nil)
+        #expect(await waitUntil { vm.audioPlaybackTask == nil })
+        return vm
+    }
+
+    private func waitUntil(_ predicate: () -> Bool) async -> Bool {
+        let deadline = ContinuousClock.now + .seconds(2)
+        while !predicate(), ContinuousClock.now < deadline { await Task.yield() }
+        return predicate()
+    }
+
+    private func postInterruption(_ type: AVAudioSession.InterruptionType, on center: NotificationCenter) {
+        var info: [AnyHashable: Any] = [AVAudioSessionInterruptionTypeKey: type.rawValue]
+        if type == .ended {
+            info[AVAudioSessionInterruptionOptionKey] = AVAudioSession.InterruptionOptions.shouldResume.rawValue
+        }
+        center.post(
+            name: AVAudioSession.interruptionNotification, object: AVAudioSession.sharedInstance(), userInfo: info)
+    }
+
+    @Test("Reopening adds the observers again, and adding them twice keeps the same ones")
+    func reopenReinstallsObserversOnce() async {
+        let vm = await reopenedPlayer(center: NotificationCenter())
+        defer { vm.stop() }
+        let interruption = vm.audioSessionObserver.map { $0 as AnyObject }
+        let route = vm.routeChangeObserver.map { $0 as AnyObject }
+        #expect(interruption != nil)
+        #expect(route != nil)
+        vm.installAudioSessionObservers()
+        #expect(vm.audioSessionObserver.map { $0 as AnyObject } === interruption)
+        #expect(vm.routeChangeObserver.map { $0 as AnyObject } === route)
+    }
+
+    @Test("After stop and reopen an interruption still pauses, and .ended with shouldResume resumes")
+    func interruptionHandledAfterReopen() async {
+        let center = NotificationCenter()
+        let vm = await reopenedPlayer(center: center)
+        defer { vm.stop() }
+        vm.isPlaying = true
+        postInterruption(.began, on: center)
+        #expect(await waitUntil { vm.isHandlingAudioInterruption && !vm.isPlaying })
+        postInterruption(.ended, on: center)
+        #expect(await waitUntil { vm.isPlaying && !vm.isHandlingAudioInterruption })
+    }
+
+    @Test("After stop and reopen losing the output device still pauses")
+    func routeChangeHandledAfterReopen() async {
+        let center = NotificationCenter()
+        let vm = await reopenedPlayer(center: center)
+        defer { vm.stop() }
+        vm.isPlaying = true
+        center.post(
+            name: AVAudioSession.routeChangeNotification, object: AVAudioSession.sharedInstance(),
+            userInfo: [
+                AVAudioSessionRouteChangeReasonKey: AVAudioSession.RouteChangeReason.oldDeviceUnavailable.rawValue
+            ])
+        #expect(await waitUntil { !vm.isPlaying })
+    }
+}
 #endif

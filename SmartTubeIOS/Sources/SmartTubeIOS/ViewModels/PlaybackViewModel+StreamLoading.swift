@@ -220,6 +220,8 @@ extension PlaybackViewModel {
         // load()/loadAsync() rather than resume(). Idempotent — safe to call even
         // when already set up.
         setupRateObserver()
+        // stop() removed the interruption and route-change observers; a stopped player loading again needs them.
+        installAudioSessionObservers()
         // The previous video's audio-only item is gone once this load replaces the item.
         audioOnlyItemActive = false
         isLoading = true

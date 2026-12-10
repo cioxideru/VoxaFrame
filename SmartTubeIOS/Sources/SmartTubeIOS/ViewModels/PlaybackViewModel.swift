@@ -595,7 +595,7 @@ public final class PlaybackViewModel {
         airPlayObserver?.invalidate()
         bufferedRangeObservers.forEach { $0.invalidate() }
         if let obs = audioSessionObserver { audioSessionNotificationCenter.removeObserver(obs) }
-        if let obs = routeChangeObserver { NotificationCenter.default.removeObserver(obs) }
+        if let obs = routeChangeObserver { audioSessionNotificationCenter.removeObserver(obs) }
         releaseRemoteCommands()
     }
 

@@ -138,6 +138,7 @@ extension PlaybackViewModel {
         observePlaybackEndAndStalls(for: parkedItem)
         // stop() invalidated the rate observer; without it isPlaying and the lock-screen rate stop following the player.
         setupRateObserver()
+        installAudioSessionObservers()
         #if canImport(UIKit)
         UIApplication.shared.isIdleTimerDisabled = true
         #endif
@@ -433,7 +434,7 @@ extension PlaybackViewModel {
         clearNowPlayingInfo()
         releaseRemoteCommands()
         if let audioSessionObserver { audioSessionNotificationCenter.removeObserver(audioSessionObserver) }
-        if let routeChangeObserver { NotificationCenter.default.removeObserver(routeChangeObserver) }
+        if let routeChangeObserver { audioSessionNotificationCenter.removeObserver(routeChangeObserver) }
         audioSessionObserver = nil
         routeChangeObserver = nil
         if isShortsPlayer {

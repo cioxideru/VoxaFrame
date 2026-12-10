@@ -31,6 +31,15 @@ extension PlaybackViewModel {
         }
         isHandlingAudioInterruption = true
     }
+
+    /// `stop()` removes the interruption and route-change observers and `init` adds them only once, so every
+    /// playback start adds them again; an observer that is still installed stays as it is.
+    func installAudioSessionObservers() {
+        #if canImport(UIKit)
+        if audioSessionObserver == nil { setupAudioSessionObserver(center: audioSessionNotificationCenter) }
+        if routeChangeObserver == nil { setupRouteChangeObserver() }
+        #endif
+    }
 }
 
 // MARK: - Now Playing (lock screen + Dynamic Island)
@@ -40,7 +49,14 @@ extension PlaybackViewModel {
 
     func setupAudioSessionObserver(center: NotificationCenter = .default) {
         if let audioSessionObserver { audioSessionNotificationCenter.removeObserver(audioSessionObserver) }
+        // The route-change observer lives on the same center, so it moves with it.
+        let movesRouteObserver = routeChangeObserver != nil && audioSessionNotificationCenter !== center
+        if movesRouteObserver, let routeChangeObserver {
+            audioSessionNotificationCenter.removeObserver(routeChangeObserver)
+            self.routeChangeObserver = nil
+        }
         audioSessionNotificationCenter = center
+        if movesRouteObserver { setupRouteChangeObserver() }
         audioSessionObserver = center.addObserver(
             forName: AVAudioSession.interruptionNotification,
             object: AVAudioSession.sharedInstance(),
@@ -90,7 +106,8 @@ extension PlaybackViewModel {
     /// a deliberate pause so stall recovery doesn't resume playback on the speaker.
     /// Needs a device check: the Simulator has no wired/Bluetooth route to remove.
     func setupRouteChangeObserver() {
-        routeChangeObserver = NotificationCenter.default.addObserver(
+        if let routeChangeObserver { audioSessionNotificationCenter.removeObserver(routeChangeObserver) }
+        routeChangeObserver = audioSessionNotificationCenter.addObserver(
             forName: AVAudioSession.routeChangeNotification,
             object: AVAudioSession.sharedInstance(),
             queue: .main
