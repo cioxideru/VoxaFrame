@@ -15,7 +15,6 @@ extension PlaybackViewModel {
 
     public func load(video: Video, incognito: Bool = false) {
         parkedResourceCleanup.cancel()
-        rebuildDeferredPlayerBeforeLoad(of: video)
         playerLog.notice(
             "[load] load() called — id=\(video.id) currentVideo=\(self.currentVideo?.id ?? "nil") isLoading=\(self.isLoading) player.item=\(self.player.currentItem != nil)"
         )
@@ -38,6 +37,8 @@ extension PlaybackViewModel {
             playerLog.notice("[load] already loading \(video.id) — ignoring duplicate call")
             return
         }
+        // After the duplicate check: an ignored repeat must not drop a recovery in progress.
+        rebuildDeferredPlayerBeforeLoad(of: video)
         // Cancel any previous in-flight load so we never have two concurrent API
         // fetches for the same (or different) video running at the same time.
         loadTask?.cancel()

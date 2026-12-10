@@ -221,22 +221,28 @@ extension PlaybackViewModel {
         error = MediaServicesResetError()
     }
 
-    /// The position the user is at, by intent: an outstanding seek's target, else the playhead once it
-    /// moved, else the position the load is about to restore. With none of them (a reload that failed
-    /// before or during its restoring seek) the pending position of the same video is kept: it is only
-    /// dropped by a newer position, an explicit load or an ordinary retry.
+    /// The position the user is at, by intent: an outstanding seek's target; else a recovery position
+    /// whose restoring seek has not succeeded yet (the playhead may already show a small pre-seek time);
+    /// else the playhead once it moved, else the position the load is about to restore. A successful
+    /// seek, an explicit load or an ordinary retry drops the recovery position.
     private func captureMediaServicesResumePosition() {
         guard let video = currentVideo else {
             mediaServicesReset.resumePosition = nil
             return
         }
-        let seekTarget = pendingSeek.flatMap { $0.item != nil && $0.item === player.currentItem ? $0.target : nil }
-        let position = seekTarget ?? (currentTime > 0 ? currentTime : savedPositionToRestore)
-        if let position, position.isFinite {
-            mediaServicesReset.resumePosition = position > 0 ? (video.id, position) : nil
-        } else if mediaServicesReset.resumePosition?.videoID != video.id {
-            mediaServicesReset.resumePosition = nil
+        if let target = pendingSeek.flatMap({ $0.item != nil && $0.item === player.currentItem ? $0.target : nil }) {
+            mediaServicesReset.resumePosition = target.isFinite && target > 0 ? (video.id, target) : nil
+            return
         }
+        if mediaServicesReset.resumePosition?.videoID == video.id { return }
+        let position = currentTime > 0 ? currentTime : (savedPositionToRestore ?? 0)
+        mediaServicesReset.resumePosition = position.isFinite && position > 0 ? (video.id, position) : nil
+    }
+
+    /// Called when a seek lands on the current item: the restoring seek confirmed the recovery position,
+    /// or the user's own seek superseded it. Either way the playhead is authoritative again.
+    func confirmMediaServicesResumePosition() {
+        mediaServicesReset.resumePosition = nil
     }
 
     /// The load and the item it is preparing (offline preparation awaits outside `loadTask`) would
