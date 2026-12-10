@@ -415,7 +415,8 @@ extension VideoCardView {
                 pixelWidth: Double(pixelWidth), highResolution: store.settings.highResThumbnails)
             let cursor = thumbnailCursor
             let url = cursor.url(in: chain, primaryOverride: deArrowThumbnailURL)
-            AsyncImage(url: url) { phase in
+            // Not AsyncImage: a CDN 404 placeholder must count as a failure (`RemoteThumbnailImage`).
+            RemoteThumbnailImage(url: url) { phase in
                 switch phase {
                 case .success(let img):
                     img.resizable().scaledToFill()

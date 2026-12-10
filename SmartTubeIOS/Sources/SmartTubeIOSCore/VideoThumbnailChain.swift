@@ -84,3 +84,14 @@ public struct ThumbnailFallbackCursor: Equatable, Sendable {
         return next
     }
 }
+
+// MARK: - ThumbnailResponse
+
+public enum ThumbnailResponse {
+    /// YouTube's image CDN answers a size a video does not have (`hq720`, `sddefault`) with 404 and a grey
+    /// placeholder JPEG, so only a 2xx answer is the thumbnail; a non-HTTP answer (a file) counts as usable.
+    public static func isUsable(_ response: URLResponse) -> Bool {
+        guard let http = response as? HTTPURLResponse else { return true }
+        return (200..<300).contains(http.statusCode)
+    }
+}

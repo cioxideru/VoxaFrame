@@ -83,4 +83,22 @@ struct VideoThumbnailChainTests {
         #expect(cursor.url(in: other, primaryOverride: deArrow) == deArrow)
         #expect(cursor.advanced(in: other).url(in: other)?.lastPathComponent == "sddefault.jpg")
     }
+
+    @Test("A CDN 404 (the grey placeholder for a missing size) is not a usable thumbnail", arguments: [404, 500, 302])
+    func errorAnswerIsNotUsable(status: Int) throws {
+        let url = try #require(URL(string: "https://i.ytimg.com/vi/abc/hq720.jpg"))
+        let response = try #require(HTTPURLResponse(url: url, statusCode: status, httpVersion: nil, headerFields: nil))
+        #expect(!ThumbnailResponse.isUsable(response))
+    }
+
+    @Test("A 200 answer and a file are usable thumbnails")
+    func successAnswerIsUsable() throws {
+        let url = try #require(URL(string: "https://i.ytimg.com/vi/abc/hq720.jpg"))
+        let ok = try #require(HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: nil))
+        #expect(ThumbnailResponse.isUsable(ok))
+        let file = URLResponse(
+            url: URL(fileURLWithPath: "/tmp/a.jpg"), mimeType: "image/jpeg", expectedContentLength: 1,
+            textEncodingName: nil)
+        #expect(ThumbnailResponse.isUsable(file))
+    }
 }
