@@ -15,18 +15,26 @@ private struct RefreshFailure: Error {}
 @MainActor
 private final class HeldResponse<Value: Sendable> {
     private var continuation: CheckedContinuation<Value, Never>?
+    /// A value released before the request asked for it (a slow machine); `wait()` returns it at once,
+    /// so the test never hangs.
+    private var released: Value?
     private(set) var isWaiting = false
 
     func wait() async -> Value {
-        await withCheckedContinuation { continuation in
+        if let released { return released }
+        return await withCheckedContinuation { continuation in
             self.continuation = continuation
             isWaiting = true
         }
     }
 
     func release(_ value: Value) {
-        continuation?.resume(returning: value)
-        continuation = nil
+        if let continuation {
+            continuation.resume(returning: value)
+            self.continuation = nil
+        } else {
+            released = value
+        }
     }
 }
 
