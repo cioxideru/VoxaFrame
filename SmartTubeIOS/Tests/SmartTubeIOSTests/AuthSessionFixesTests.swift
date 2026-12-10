@@ -148,6 +148,94 @@ struct AuthLateReplyTests {
     }
 }
 
+private func sapisidCookie(_ value: String) -> HTTPCookie? {
+    HTTPCookie(properties: [.domain: ".youtube.com", .path: "/", .name: "SAPISID", .value: value, .secure: "TRUE"])
+}
+
+/// Holds the MergeSession load until the test releases the cookies it set.
+private final class HeldCookies: Sendable {
+    let arrived: AsyncStream<Void>
+    private let arrivedContinuation: AsyncStream<Void>.Continuation
+    private let replies: AsyncStream<[HTTPCookie]>
+    private let replyContinuation: AsyncStream<[HTTPCookie]>.Continuation
+
+    init() {
+        (arrived, arrivedContinuation) = AsyncStream.makeStream()
+        (replies, replyContinuation) = AsyncStream.makeStream()
+    }
+
+    var load: @Sendable (URL) async throws -> [HTTPCookie] {
+        { [self] _ in
+            arrivedContinuation.yield()
+            for await cookies in replies { return cookies }
+            throw CancellationError()
+        }
+    }
+
+    func waitForRequest() async {
+        for await _ in arrived { return }
+    }
+
+    func release(_ cookies: [HTTPCookie]) { replyContinuation.yield(cookies) }
+}
+
+@MainActor
+@Suite("MergeSession cookies after sign-out (PLAN-0056)")
+struct MergeSessionCookieTests {
+
+    private let mergeURL = URL(fileURLWithPath: "/MergeSession")
+
+    /// A signed-in service whose MergeSession load waits for the test and whose cookie store is private.
+    private struct Fixture {
+        let auth: AuthService
+        let held: HeldCookies
+        let store: HTTPCookieStorage
+    }
+
+    private func makeCookieAuth() -> Fixture {
+        let held = HeldCookies()
+        let auth = makeAuth { _ in throw URLError(.notConnectedToInternet) }
+        auth.loadCookies = held.load
+        let store = URLSessionConfiguration.ephemeral.httpCookieStorage ?? HTTPCookieStorage()
+        auth.cookieStorage = store
+        auth.accessToken = "token"
+        auth.isSignedIn = true
+        return Fixture(auth: auth, held: held, store: store)
+    }
+
+    @Test("Cookies that arrive after sign-out never reach the shared cookie store")
+    func lateCookiesAreDropped() async throws {
+        let fixture = makeCookieAuth()
+        let (auth, held, store) = (fixture.auth, fixture.held, fixture.store)
+        let cookie = try #require(sapisidCookie("late-sapisid"))
+        let generation = auth.sessionGeneration
+        let exchange = Task { await auth.adoptMergeSession(mergeURL, session: generation) }
+
+        await held.waitForRequest()
+        auth.clearSession()
+        held.release([cookie])
+        await exchange.value
+
+        #expect(store.cookies?.isEmpty ?? true)
+        #expect(auth.sapisid == nil)
+    }
+
+    @Test("Cookies for the current session are copied to the cookie store and SAPISID is kept")
+    func currentCookiesAreAdopted() async throws {
+        let fixture = makeCookieAuth()
+        let (auth, held, store) = (fixture.auth, fixture.held, fixture.store)
+        let cookie = try #require(sapisidCookie("current-sapisid"))
+        let exchange = Task { await auth.adoptMergeSession(mergeURL, session: auth.sessionGeneration) }
+
+        await held.waitForRequest()
+        held.release([cookie])
+        await exchange.value
+
+        #expect(store.cookies?.map(\.value) == ["current-sapisid"])
+        #expect(auth.sapisid == "current-sapisid")
+    }
+}
+
 /// Answers the token endpoint from a fixed list, one reply per request, and counts the requests.
 private final class ScriptedReplies: Sendable {
     private let state: Mutex<(replies: [(Int, String)], count: Int)>

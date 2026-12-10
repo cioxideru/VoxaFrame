@@ -11,7 +11,8 @@ import os
 //   1. GET accounts.google.com/accounts/OAuthLogin?issueuberauth=1
 //      → HTTP 302 redirect, uberauth token in Location URL
 //   2. GET accounts.google.com/MergeSession?uberauth=…&continue=https://www.youtube.com/
-//      → follows redirects, sets SAPISID cookie in HTTPCookieStorage.shared
+//      → follows redirects in a private cookie store, copied to HTTPCookieStorage.shared only if
+//        the session is unchanged
 //   3. Read SAPISID value, store on AuthService.sapisid
 //
 // This must be called after a successful sign-in (step 5 of the device-code
@@ -93,21 +94,28 @@ extension AuthService {
 
         authLog.notice("[cookies] OAuthLogin redirect received — loading MergeSession")
 
-        // Step 2 — load MergeSession URL via shared session (sets SAPISID cookie)
-        // URLSession.shared uses HTTPCookieStorage.shared and follows redirects by default.
+        await adoptMergeSession(mergeURL, session: generation)
+    }
+
+    /// Steps 2–3: loads MergeSession in a private cookie store, then — only if the session that asked
+    /// for it is still current — copies its cookies into `cookieStorage` and keeps SAPISID. A reply
+    /// that lands after sign-out therefore leaves no signed-in cookies behind.
+    func adoptMergeSession(_ mergeURL: URL, session generation: Int) async {
+        let cookies: [HTTPCookie]
         do {
-            let (_, _) = try await URLSession.shared.data(from: mergeURL)
+            cookies = try await loadCookies(mergeURL)
         } catch {
             authLog.notice("[cookies] MergeSession request failed: \(error.localizedDescription)")
             return
         }
-
         guard isCurrentSession(generation) else { return }
 
-        // Step 3 — read SAPISID from shared cookie storage
-        let ytURL = URL(string: "https://www.youtube.com")!
-        let cookies = HTTPCookieStorage.shared.cookies(for: ytURL) ?? []
-        guard let sapisidCookie = cookies.first(where: { $0.name == "SAPISID" }) else {
+        for cookie in cookies { cookieStorage.setCookie(cookie) }
+        guard
+            let sapisidCookie = cookies.first(where: {
+                $0.name == "SAPISID" && "www.youtube.com".hasSuffix($0.domain.trimmingCharacters(in: ["."]))
+            })
+        else {
             authLog.notice("[cookies] SAPISID cookie not found after MergeSession — SAPISID unavailable")
             return
         }

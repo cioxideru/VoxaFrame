@@ -114,6 +114,19 @@ public final class AuthService {
     var sendRequest: @Sendable (URLRequest) async throws -> (Data, URLResponse) = { request in
         try await URLSession.shared.data(for: request)
     }
+    /// The cookie store every request reads; sign-out wipes it. Tests pass their own.
+    var cookieStorage: HTTPCookieStorage = .shared
+    /// Loads a cookie-setting URL (MergeSession) in a private cookie store and returns what it set,
+    /// so nothing reaches `cookieStorage` before the session check. Tests replace it with a fake.
+    var loadCookies: @Sendable (URL) async throws -> [HTTPCookie] = { url in
+        // An ephemeral configuration brings its own in-memory cookie store.
+        let config = URLSessionConfiguration.ephemeral
+        config.httpCookieStorage?.cookieAcceptPolicy = .always
+        let session = URLSession(configuration: config)
+        defer { session.finishTasksAndInvalidate() }
+        _ = try await session.data(from: url)
+        return session.configuration.httpCookieStorage?.cookies ?? []
+    }
 
     // MARK: - Static endpoint URLs (known-valid literals)
 
@@ -319,9 +332,9 @@ public final class AuthService {
         // Wipe both cookie stores (URLSession's binarycookies + WKWebView's
         // origin index). Without this, web views would still see stale
         // cookies from the previous sign-in.
-        if let cookies = HTTPCookieStorage.shared.cookies {
+        if let cookies = cookieStorage.cookies {
             for cookie in cookies {
-                HTTPCookieStorage.shared.deleteCookie(cookie)
+                cookieStorage.deleteCookie(cookie)
             }
         }
         // WKWebsiteDataStore is only available where WebKit ships (iOS, macOS,
