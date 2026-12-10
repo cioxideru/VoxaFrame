@@ -335,10 +335,6 @@ extension PlaybackViewModel {
         // Reduce startup latency: begin playback after 0.5 s of buffered content
         // (matches the primary HLS path). The steady buffer follows after readyToPlay.
         item.preferredForwardBufferDuration = 0.5
-        Task { [weak item] in
-            try? await Task.sleep(for: PlaybackTuning.bufferReleaseDelay)
-            item?.releaseStartupForwardBuffer()
-        }
         if applyHLSHints {
             if let maxH = hlsPolicy.cappedHeight(requested: qualityManager.resolvedHeight(for: effectiveQuality)) {
                 item.preferredMaximumResolution = CGSize(width: CGFloat(maxH) * 4, height: CGFloat(maxH))
@@ -360,6 +356,8 @@ extension PlaybackViewModel {
         _ item: AVPlayerItem, video: Video, info: PlayerInfo, label: String, isMuxedFallback: Bool
     ) {
         guard !Task.isCancelled, ownsPlaybackAudioSession else { return }
+        // The active ready item buffers minutes ahead, including a promoted Shorts preload (3 s until now).
+        item.releaseStartupForwardBuffer()
         playerLog.notice("[benchmark] readyToPlay — \(label) — videoId=\(video.id) title=\(video.title)")
         playerLog.notice("✅ [\(label)] readyToPlay")
         let itemDur = item.duration.seconds

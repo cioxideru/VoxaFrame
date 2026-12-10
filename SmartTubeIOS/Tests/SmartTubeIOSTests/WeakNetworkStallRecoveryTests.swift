@@ -1,17 +1,19 @@
 import AVFoundation
 import Foundation
-import SmartTubeIOSCore
 import Testing
 
 @testable import SmartTubeIOS
+@testable import SmartTubeIOSCore
 
-/// A fake clock, network path and loading progress for stall recovery. `sleep` advances the clock; after
-/// `sleepLimit` sleeps it suspends until the task is cancelled, so an endless wait ends the test cleanly.
+/// A fake clock, network path and loading progress for stall recovery. `sleep` advances the clock. Past
+/// `sleepLimit` sleeps it records an issue and throws, so a wait that should end fails fast instead of hanging;
+/// with `parksAtLimit` (tests of an endless wait) it suspends until the test cancels the task.
 @MainActor
 private final class FakeStallWorld {
     var time: TimeInterval = 0
     var sleeps = 0
     var sleepLimit = 1_000
+    var parksAtLimit = false
     /// Never yields; kept alive so waiting on it lasts until cancellation.
     private let gate = AsyncStream<Never>.makeStream()
     var online: (TimeInterval) -> Bool = { _ in true }
@@ -25,6 +27,10 @@ private final class FakeStallWorld {
             sleep: { [unowned self] duration in
                 self.sleeps += 1
                 if self.sleeps > self.sleepLimit {
+                    guard self.parksAtLimit else {
+                        Issue.record("stall recovery still waiting after \(self.sleepLimit) sleeps")
+                        throw CancellationError()
+                    }
                     for await _ in self.gate.stream {}
                     throw CancellationError()
                 }
@@ -37,7 +43,7 @@ private final class FakeStallWorld {
     }
 
     /// Yields until the recovery has slept past `sleepLimit`, with a deadline instead of an endless spin.
-    func reachSleepLimit(within limit: Duration = .seconds(10)) async -> Bool {
+    func reachSleepLimit(within limit: Duration = .seconds(5)) async -> Bool {
         let deadline = ContinuousClock.now + limit
         while sleeps <= sleepLimit {
             guard ContinuousClock.now < deadline else { return false }
@@ -84,6 +90,7 @@ struct WeakNetworkStallRecoveryTests {
         let world = FakeStallWorld()
         world.online = { _ in false }
         world.sleepLimit = 300
+        world.parksAtLimit = true
         let task = Task { await world.wait() }
         #expect(await world.reachSleepLimit())
         task.cancel()
@@ -162,6 +169,7 @@ struct WeakNetworkStallRecoveryTests {
         let world = FakeStallWorld()
         world.online = { _ in false }
         world.sleepLimit = 20
+        world.parksAtLimit = true
         let (vm, item) = makeStalledModel(world: world)
         let video = Video(id: "weak", title: "Weak", channelTitle: "C")
         vm.scheduleStallRecovery(
@@ -173,6 +181,7 @@ struct WeakNetworkStallRecoveryTests {
         #expect(vm.exhaustiveRetryTask == nil)
         #expect(!task.isCancelled)
         vm.cancelStallRecovery()
+        task.cancel()
         await task.value
     }
 
@@ -181,6 +190,7 @@ struct WeakNetworkStallRecoveryTests {
         let world = FakeStallWorld()
         world.online = { _ in false }
         world.sleepLimit = 5
+        world.parksAtLimit = true
         let (vm, item) = makeStalledModel(world: world)
         vm.scheduleStallRecovery(item: item, recoveryCount: 1, trigger: "test")
         let task = try #require(vm.stallRecoveryTask)
@@ -188,6 +198,7 @@ struct WeakNetworkStallRecoveryTests {
         vm.handleTimeControlStatusChange(.paused)
         #expect(task.isCancelled)
         #expect(vm.stallRecoveryTask == nil)
+        task.cancel()
         await task.value
     }
 
@@ -200,8 +211,53 @@ struct WeakNetworkStallRecoveryTests {
         vm.localPlaybackItem = item
         vm.scheduleStallRecovery(item: item, recoveryCount: 1, trigger: "test")
         let task = try #require(vm.stallRecoveryTask)
+        // A regression that waits for the network hits the sleep limit, records an issue and ends.
         await task.value
         // Only the self-heal delay ran: no network polls.
         #expect(world.sleeps == 1)
+    }
+
+    // MARK: - Steady buffer for the active item
+
+    private func makeActiveModel(video: Video) -> PlaybackViewModel {
+        let vm = PlaybackViewModel()
+        vm.audioSession = PlaybackAudioSession(driver: .init(configure: {}, setActive: { _ in }))
+        vm.currentVideo = video
+        vm.isIncognito = true
+        vm.duration = 1
+        vm.player.replaceCurrentItem(with: AVPlayerItem(asset: AVMutableComposition()))
+        vm.requestAudioPlayback()
+        return vm
+    }
+
+    private func preparedShort(for video: Video) -> (AVPlayerItem, PlayerInfo) {
+        let item = AVPlayerItem(asset: AVMutableComposition())
+        item.preferredForwardBufferDuration = PlaybackTuning.shortsForwardBufferSeconds
+        let info = PlayerInfo(
+            video: video, formats: [], hlsURL: URL(fileURLWithPath: "/dev/null"), dashURL: nil,
+            captionTracks: [], trackingURLs: nil, endCards: [])
+        return (item, info)
+    }
+
+    @Test("A promoted Shorts preload gets the steady buffer once it is the ready, active item")
+    func promotedShortGetsSteadyBuffer() async {
+        let video = Video(id: "short", title: "Short", channelTitle: "C")
+        let vm = makeActiveModel(video: video)
+        let (item, info) = preparedShort(for: video)
+        vm.player.replaceCurrentItem(with: item)
+        vm.attemptItemBecameReady(item, video: video, info: info, label: "test", isMuxedFallback: false)
+        vm.phase2Task?.cancel()  // The ready callback must not reach the network.
+        #expect(item.preferredForwardBufferDuration == PlaybackTuning.steadyForwardBufferSeconds)
+        vm.stop()
+        await vm.audioPlaybackTask?.value
+    }
+
+    @Test("A speculative preload outside the active session keeps its small buffer")
+    func speculativePreloadKeepsSmallBuffer() {
+        let video = Video(id: "next", title: "Next", channelTitle: "C")
+        let vm = PlaybackViewModel()  // Never requested playback: owns no audio session.
+        let (item, info) = preparedShort(for: video)
+        vm.attemptItemBecameReady(item, video: video, info: info, label: "test", isMuxedFallback: false)
+        #expect(item.preferredForwardBufferDuration == PlaybackTuning.shortsForwardBufferSeconds)
     }
 }
