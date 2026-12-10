@@ -68,16 +68,8 @@ struct AppEntry: App {
         #if !os(tvOS)
         // Before launch finishes, so a tap that launched the app is delivered.
         NotificationTapRouter.shared.install()
-        NewUploadAlerts.shared.configure(api: api, settings: settingsStore) {
-            // A background launch has no view to hand the token to the API: do it here.
-            await authService.refreshIfNeeded()
-            guard authService.isSignedIn, let token = authService.accessToken else { return nil }
-            // Through the publisher: the API takes the token and SAPISID only as one versioned pair (PLAN-0058).
-            await authSessionPublisher.publish(
-                token: token, sapisid: authService.sapisid, sessionID: authService.sessionGeneration
-            ).value
-            return NewUploadAlerts.accountIdentity(gaiaId: authService.gaiaId, pageId: authService.activePageId)
-        }
+        NewUploadAlerts.shared.configure(
+            api: api, settings: settingsStore, auth: authService, publisher: authSessionPublisher)
         #endif
         let homeViewModel = HomeViewModel(api: api)
         _homeViewModel = State(initialValue: homeViewModel)
@@ -152,6 +144,15 @@ struct AppEntry: App {
         }
     }
 
+    /// The API takes only the published token: publish the session first, then hand it to Home.
+    private func syncHomeSession() async {
+        let token = authService.accessToken
+        await publishAuthSession().value
+        guard !Task.isCancelled, authService.accessToken == token else { return }
+        await homeViewModel.updateAuthToken(
+            authService.accessToken, signedIn: authService.isSignedIn, sessionID: authService.sessionGeneration)
+    }
+
     var body: some Scene {
         #if os(macOS)
         WindowGroup {
@@ -159,15 +160,7 @@ struct AppEntry: App {
                 .environment(authService)
                 .environment(browseViewModel)
                 .environment(homeViewModel)
-                .task(id: authService.sessionState) {
-                    // The API takes only the published token: publish first so Home loads with it.
-                    let token = authService.accessToken
-                    await publishAuthSession().value
-                    guard !Task.isCancelled, authService.accessToken == token else { return }
-                    await homeViewModel.updateAuthToken(
-                        authService.accessToken, signedIn: authService.isSignedIn,
-                        sessionID: authService.sessionGeneration)
-                }
+                .task(id: authService.sessionState) { await syncHomeSession() }
                 .environment(settingsStore)
                 .environment(\.innerTubeAPI, api)
                 .onChange(of: authService.accessToken, initial: true) { _, newToken in
@@ -225,15 +218,7 @@ struct AppEntry: App {
                 .environment(authService)
                 .environment(browseViewModel)
                 .environment(homeViewModel)
-                .task(id: authService.sessionState) {
-                    // The API takes only the published token: publish first so Home loads with it.
-                    let token = authService.accessToken
-                    await publishAuthSession().value
-                    guard !Task.isCancelled, authService.accessToken == token else { return }
-                    await homeViewModel.updateAuthToken(
-                        authService.accessToken, signedIn: authService.isSignedIn,
-                        sessionID: authService.sessionGeneration)
-                }
+                .task(id: authService.sessionState) { await syncHomeSession() }
                 .environment(settingsStore)
                 .environment(\.innerTubeAPI, api)
                 .onChange(of: authService.accessToken, initial: true) { _, newToken in
@@ -283,15 +268,7 @@ struct AppEntry: App {
                     .environment(authService)
                     .environment(browseViewModel)
                     .environment(homeViewModel)
-                    .task(id: authService.sessionState) {
-                        // The API takes only the published token: publish first so Home loads with it.
-                        let token = authService.accessToken
-                        await publishAuthSession().value
-                        guard !Task.isCancelled, authService.accessToken == token else { return }
-                        await homeViewModel.updateAuthToken(
-                            authService.accessToken, signedIn: authService.isSignedIn,
-                            sessionID: authService.sessionGeneration)
-                    }
+                    .task(id: authService.sessionState) { await syncHomeSession() }
                     .environment(settingsStore)
                     .environment(\.innerTubeAPI, api)
                     .onChange(of: authService.accessToken, initial: true) { _, newToken in

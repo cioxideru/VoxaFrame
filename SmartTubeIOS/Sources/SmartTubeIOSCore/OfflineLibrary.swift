@@ -153,16 +153,6 @@ public struct OfflineTransferReceipt: Codable, Sendable {
         directory.appendingPathComponent("\(attempt.uuidString).resume")
     }
 }
-public enum OfflineLibraryError: Error, LocalizedError {
-    case invalidFile, unavailable, missingAudio
-    public var errorDescription: String? {
-        switch self {
-        case .invalidFile: "The downloaded file is missing or invalid. Retry the download."
-        case .unavailable: "This variant is unavailable for offline download. Refresh the available variants."
-        case .missingAudio: "Download an original audio track before playing this video variant."
-        }
-    }
-}
 /// Serializes disk work; UI state is published only after an atomic manifest write.
 public actor OfflineLibraryStore {
     nonisolated public let directory: URL

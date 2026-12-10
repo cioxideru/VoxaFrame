@@ -239,11 +239,6 @@ public final class OfflineCoordinator {
             } catch { blockPersistence(error) }
         }
     }
-    public func enqueue(video: Video, translationLanguage: String? = nil) {
-        var tracks: [OfflineTrack] = [.automatic]
-        if let translationLanguage { tracks.append(.translation(translationLanguage)) }
-        enqueue(video: video, tracks: tracks)
-    }
     func enqueue(video: Video, tracks: [OfflineTrack]) {
         start()
         Task {
@@ -564,6 +559,11 @@ extension OfflineCoordinator {
 extension OfflineCoordinator {
     public func setForeground(_ foreground: Bool) {
         transport.setForeground(foreground)
+    }
+    public func enqueue(video: Video, translationLanguage: String? = nil) {
+        var tracks: [OfflineTrack] = [.automatic]
+        if let translationLanguage { tracks.append(.translation(translationLanguage)) }
+        enqueue(video: video, tracks: tracks)
     }
     func apply(_ next: OfflineSnapshot) {
         guard next.revision >= snapshot.revision else { return }

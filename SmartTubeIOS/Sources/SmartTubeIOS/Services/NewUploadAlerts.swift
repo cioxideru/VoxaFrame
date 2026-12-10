@@ -387,4 +387,19 @@ extension NewUploadAlerts {
         #endif
     }
 }
+extension NewUploadAlerts {
+    /// App launch wiring. A background launch has no view to hand the token to the API, so the account check
+    /// refreshes it here and publishes it through `publisher`: the API takes the token and SAPISID only as one
+    /// versioned pair (PLAN-0058).
+    public func configure(
+        api: InnerTubeAPI, settings: SettingsStore, auth: AuthService, publisher: AuthSessionPublisher
+    ) {
+        configure(api: api, settings: settings) {
+            await auth.refreshIfNeeded()
+            guard auth.isSignedIn, let token = auth.accessToken else { return nil }
+            await publisher.publish(token: token, sapisid: auth.sapisid, sessionID: auth.sessionGeneration).value
+            return Self.accountIdentity(gaiaId: auth.gaiaId, pageId: auth.activePageId)
+        }
+    }
+}
 #endif
