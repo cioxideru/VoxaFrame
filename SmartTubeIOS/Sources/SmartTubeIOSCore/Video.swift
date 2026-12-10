@@ -51,6 +51,8 @@ public struct Video: Identifiable, Hashable, Codable, Sendable {
     public var localAudioFileURL: URL?
     public var localTranslationFileURL: URL?
     public var localTranslationLanguage: String?
+    /// The cover saved with an offline entry; shown instead of the remote thumbnail during local playback.
+    public var localArtworkURL: URL?
     /// `localFileURL` is a saved audio file with no picture (an audio-only offline entry).
     public var localFileIsAudioOnly = false
     /// `true` when this video refers to a local downloaded file rather than a remote stream.

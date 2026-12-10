@@ -596,8 +596,16 @@ extension PlayerView {
     var audioOnlyThumbnailOverlay: some View {
         ZStack {
             Color.black.ignoresSafeArea()
-            // A saved entry plays without `playerInfo`; its library metadata keeps the thumbnail.
-            if let thumb = vm.playerInfo?.video.thumbnailURL ?? vm.currentVideo?.thumbnailURL {
+            if vm.currentVideo?.isDownloaded == true {
+                // Local playback never reaches the network for its cover: the one saved with the entry, if any.
+                if let saved = vm.currentVideo?.localArtworkURL {
+                    OfflineArtworkImage(url: saved) { audioOnlyArtworkPlaceholder }
+                        .frame(maxWidth: 280)
+                        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                } else {
+                    audioOnlyArtworkPlaceholder
+                }
+            } else if let thumb = vm.playerInfo?.video.thumbnailURL {
                 AsyncImage(url: thumb) { phase in
                     switch phase {
                     case .success(let image):

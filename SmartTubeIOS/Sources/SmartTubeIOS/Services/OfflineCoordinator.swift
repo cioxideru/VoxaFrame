@@ -48,6 +48,7 @@ public final class OfflineCoordinator {
     @ObservationIgnored let now: @Sendable () -> Date
     @ObservationIgnored let freeSpace: @Sendable (URL) -> Int64?
     let sponsor = OfflineSponsorState()
+    @ObservationIgnored let artwork = OfflineArtworkState()
     @ObservationIgnored private let waitUntil: @Sendable (Date) async throws -> Void
     @ObservationIgnored private var wakeTask: Task<Void, Never>?
     @ObservationIgnored private var deferredEvents: [OfflineTransferEvent] = []
@@ -101,6 +102,7 @@ public final class OfflineCoordinator {
         resolver = OfflineSourceResolver(api: api)
         #endif
         configureSponsor(settings: settings)
+        configureArtwork()
         start()
     }
     public func setForeground(_ foreground: Bool) {
@@ -391,6 +393,7 @@ public final class OfflineCoordinator {
                         attempt: attempt, staged: url, systemPackage: systemPackage, savedVideoSizes: savedVideoSizes))
                 transport.acknowledge(attempt)
                 fetchSponsorSegmentsIfMissing(videoID: job.videoID)
+                fetchArtworkIfMissing(videoID: job.videoID)
                 for (batch, title) in try await store.takeCompletedBatches() {
                     await notifications.completed(id: batch, title: title)
                 }
@@ -455,6 +458,7 @@ extension OfflineCoordinator {
         if let translation { video.localTranslationFileURL = try await store.fileURL(translation) }
         video.localTranslationLanguage = translation?.track.language
         guard videoAsset.track.hasAudio || audio != nil else { throw OfflineLibraryError.missingAudio }
+        video.localArtworkURL = try await savedArtwork(entry)
         return video
     }
     /// A saved audio file alone, with the optional saved voice-over; no picture.
@@ -471,7 +475,14 @@ extension OfflineCoordinator {
         video.localTranslationFileURL = nil
         if let translation { video.localTranslationFileURL = try await store.fileURL(translation) }
         video.localTranslationLanguage = translation?.track.language
+        video.localArtworkURL = try await savedArtwork(entry)
         return video
+    }
+    /// The saved cover; an entry saved before covers were kept fetches one for the next start.
+    private func savedArtwork(_ entry: OfflineEntry) async throws -> URL? {
+        let url = try await store.artworkURL(videoID: entry.id)
+        if url == nil { fetchArtworkIfMissing(videoID: entry.id) }
+        return url
     }
 
     func remove(videoID: String?, jobID: UUID? = nil) {

@@ -211,24 +211,27 @@ extension PlaybackViewModel {
         // never captures self. MediaPlayer calls the closure on its private serial queue;
         // capturing self (a @MainActor-isolated type) causes Swift 6 to assert actor
         // isolation via dispatch_assert_queue and throw EXC_BREAKPOINT (fix238).
-        // OfflineLibraryStore saves the remote thumbnail URL, not image bytes (OQ-0019).
-        // Clear the identity too, so an earlier online fetch cannot publish artwork after this local start.
-        if video.isDownloaded {
+        // NowPlayingArtwork: a local start uses only the cover saved with the entry, under its own identity.
+        let source = NowPlayingArtwork.source(for: video)
+        if source == nil, video.isDownloaded {
             cachedArtwork = nil
             cachedArtworkVideoID = nil
         }
-        if !video.isDownloaded, let thumbURL = video.thumbnailURL {
-            let snapshot: UIImage = cachedArtwork ?? UIImage()
+        if let source {
+            let artworkKey = source.key
+            let thumbURL = source.url
+            let snapshot: UIImage = cachedArtworkVideoID == artworkKey ? cachedArtwork ?? UIImage() : UIImage()
             let artwork = MPMediaItemArtwork(
                 boundsSize: CGSize(width: 600, height: 600),
                 requestHandler: makeNonisolatedArtworkProvider(image: snapshot))
             nowPlayingInfoCache[MPMediaItemPropertyArtwork] = artwork
 
             // Kick off fetch only when the video changes to avoid redundant network hits.
-            if cachedArtworkVideoID != video.id {
-                cachedArtworkVideoID = video.id
+            // URLSession reads a saved file:// cover off the main actor too.
+            if cachedArtworkVideoID != artworkKey {
+                cachedArtworkVideoID = artworkKey
                 cachedArtwork = nil
-                Task { [weak self, url = thumbURL, videoID = video.id] in
+                Task { [weak self, url = thumbURL, videoID = artworkKey] in
                     guard let (data, _) = try? await URLSession.shared.data(from: url),
                         let image = UIImage(data: data)
                     else { return }
