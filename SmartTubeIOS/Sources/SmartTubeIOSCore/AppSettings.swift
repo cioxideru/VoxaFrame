@@ -228,6 +228,10 @@ public struct AppSettings: Codable {
     /// A job is one video, audio or translation track, including source resolution.
     public var maximumConcurrentDownloads: Int
     public static let defaultConcurrentDownloads = 2
+    /// Queue videos added to Watch Later with the default download selection (opt-in, signed in only).
+    public var offlineAutoDownloadWatchLater: Bool
+    /// The Watch Later auto-download queues only on a network that is neither expensive nor in Low Data Mode.
+    public var offlineAutoDownloadWiFiOnly: Bool
     public static let availableConcurrentDownloadCounts = 1...4
 
     public static func clampedConcurrentDownloads(_ value: Int) -> Int {
@@ -375,6 +379,8 @@ public struct AppSettings: Codable {
         preferH264 = false
         iCloudSyncEnabled = false
         maximumConcurrentDownloads = Self.defaultConcurrentDownloads
+        offlineAutoDownloadWatchLater = false
+        offlineAutoDownloadWiFiOnly = true
         settingsVersion = 1
     }
 }
@@ -460,6 +466,8 @@ extension AppSettings {
         case preferH264
         case iCloudSyncEnabled
         case maximumConcurrentDownloads
+        case offlineAutoDownloadWatchLater
+        case offlineAutoDownloadWiFiOnly
     }
 
     public init(from decoder: Decoder) throws {
@@ -537,6 +545,10 @@ extension AppSettings {
         iCloudSyncEnabled = c.safeDecode(Bool.self, forKey: .iCloudSyncEnabled, default: d.iCloudSyncEnabled)
         maximumConcurrentDownloads = Self.clampedConcurrentDownloads(
             c.safeDecode(Int.self, forKey: .maximumConcurrentDownloads, default: d.maximumConcurrentDownloads))
+        offlineAutoDownloadWatchLater = c.safeDecode(
+            Bool.self, forKey: .offlineAutoDownloadWatchLater, default: d.offlineAutoDownloadWatchLater)
+        offlineAutoDownloadWiFiOnly = c.safeDecode(
+            Bool.self, forKey: .offlineAutoDownloadWiFiOnly, default: d.offlineAutoDownloadWiFiOnly)
         decodeShortsTranslation(from: c)
     }
 

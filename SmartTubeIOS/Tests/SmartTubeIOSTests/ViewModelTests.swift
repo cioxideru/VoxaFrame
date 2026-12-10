@@ -61,6 +61,8 @@ final class MockInnerTubeAPI: InnerTubeAPIProtocol {
     var searchHandler: (@MainActor (String, String?) async throws -> VideoGroup)?
     var suggestionsResult: [String] = []
     var playlistVideosResult: VideoGroup = VideoGroup(title: "Playlist", videos: [])
+    /// When set, answers each `fetchPlaylistVideos` call by its continuation token instead of `playlistVideosResult`.
+    var playlistVideosHandler: (@MainActor (String?) -> VideoGroup)?
     var errorToThrow: Error? = nil
 
     // MARK: - Protocol conformance
@@ -199,6 +201,7 @@ final class MockInnerTubeAPI: InnerTubeAPIProtocol {
     func fetchPlaylistVideos(playlistId: String, continuationToken: String?) async throws -> VideoGroup {
         calls.append(Call(method: "fetchPlaylistVideos", args: [playlistId, continuationToken ?? "nil"]))
         if let error = errorToThrow { throw error }
+        if let playlistVideosHandler { return playlistVideosHandler(continuationToken) }
         return playlistVideosResult
     }
 

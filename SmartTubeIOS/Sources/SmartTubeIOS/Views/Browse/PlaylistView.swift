@@ -199,6 +199,9 @@ public struct PlaylistView: View {
         }
         .accessibilityIdentifier("playlistView.feed")
         .refreshable { vm.load(playlistId: playlistId, refresh: true) }
+        .playlistDownloadAction(
+            playlist: OfflinePlaylist(id: playlistId, title: playlistTitle), model: vm, visibleVideos: { displayVideos }
+        )
     }
 
     private var isQueue: Bool { playlistId == CurrentQueueStore.playlistID }

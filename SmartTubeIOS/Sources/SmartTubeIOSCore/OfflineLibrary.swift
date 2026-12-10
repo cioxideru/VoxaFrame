@@ -81,6 +81,8 @@ public struct OfflineEntry: Codable, Sendable, Identifiable {
     public var assets: [OfflineAsset] = []
     /// Absent in manifests written before offline SponsorBlock support.
     public var sponsor: OfflineSponsorSegments?
+    /// The playlist this video was saved with; absent for single downloads and in older manifests.
+    public var playlist: OfflinePlaylist?
 }
 public struct OfflineJob: Codable, Sendable, Identifiable {
     public enum State: String, Codable, Sendable { case queued, resolving, downloading, completed, failed, cancelled }
@@ -192,29 +194,8 @@ public actor OfflineLibraryStore {
         video: Video, tracks: [OfflineTrack], batch: UUID = UUID()
     ) throws -> OfflineSnapshot {
         var next = try snapshot()
-        guard !(next.pendingRemovals ?? []).contains(where: { $0.videoID == nil || $0.videoID == video.id }) else {
-            throw OfflineLibraryError.unavailable
-        }
-        if !next.entries.contains(where: { $0.id == video.id }) {
-            let metadata = Video(
-                id: video.id, title: video.title, channelTitle: video.channelTitle, channelId: video.channelId,
-                thumbnailURL: video.thumbnailURL, duration: video.duration)
-            next.entries.append(OfflineEntry(video: metadata))
-        }
-        for track in tracks {
-            guard
-                !next.jobs.contains(where: {
-                    $0.videoID == video.id
-                        && ($0.track.id == track.id
-                            || track.id == OfflineTrack.automatic.id && [.video, .hls].contains($0.track.kind))
-                        && [.queued, .resolving, .downloading].contains($0.state)
-                })
-            else { continue }
-            next.jobs.append(
-                OfflineJob(
-                    id: UUID(), batch: batch, attempt: UUID(), videoID: video.id,
-                    track: track, state: .queued, progress: 0))
-        }
+        guard !Self.isBeingRemoved(video.id, in: next) else { throw OfflineLibraryError.unavailable }
+        Self.insert(video: video, tracks: tracks, batch: batch, playlist: nil, into: &next)
         return try commit(next)
     }
     /// No-op when the video was removed meanwhile.
@@ -403,7 +384,11 @@ public actor OfflineLibraryStore {
         for batch in Set(next.jobs.map(\.batch)) where !next.notifiedBatches.contains(batch) {
             let jobs = next.jobs.filter { $0.batch == batch }
             if jobs.allSatisfy({ $0.state == .completed }), let first = jobs.first {
-                result.append((batch, next.entries.first(where: { $0.id == first.videoID })?.video.title ?? "Video"))
+                let entry = next.entries.first { $0.id == first.videoID }
+                // A playlist batch is announced once, by the playlist's title.
+                let isPlaylist = Set(jobs.map(\.videoID)).count > 1
+                let title = (isPlaylist ? entry?.playlist?.title : nil) ?? entry?.video.title
+                result.append((batch, title ?? "Video"))
                 next.notifiedBatches.insert(batch)
             }
         }
@@ -550,5 +535,54 @@ public actor OfflineLibraryStore {
         url.isFileURL
             && url.absoluteURL.resolvingSymlinksInPath().standardizedFileURL.path
                 .hasPrefix(directory.absoluteURL.resolvingSymlinksInPath().standardizedFileURL.path + "/")
+    }
+}
+
+extension OfflineLibraryStore {
+    /// Queues many videos in one manifest write, under one batch. Videos being removed, and videos that already
+    /// have a saved picture, are left out; the other dedup rules are the single enqueue's.
+    @discardableResult public func enqueue(
+        items: [OfflineBatchItem], playlist: OfflinePlaylist?, batch: UUID = UUID()
+    ) throws -> OfflineSnapshot {
+        var next = try snapshot()
+        var changed = false
+        for item in items where !Self.isBeingRemoved(item.video.id, in: next) {
+            let picture = next.entries.first { $0.id == item.video.id }?.assets.contains {
+                [.video, .hls].contains($0.track.kind)
+            }
+            guard picture != true else { continue }
+            Self.insert(video: item.video, tracks: item.tracks, batch: batch, playlist: playlist, into: &next)
+            changed = true
+        }
+        return changed ? try commit(next) : next
+    }
+    private static func isBeingRemoved(_ videoID: String, in snapshot: OfflineSnapshot) -> Bool {
+        (snapshot.pendingRemovals ?? []).contains { $0.videoID == nil || $0.videoID == videoID }
+    }
+    private static func insert(
+        video: Video, tracks: [OfflineTrack], batch: UUID, playlist: OfflinePlaylist?, into next: inout OfflineSnapshot
+    ) {
+        if let index = next.entries.firstIndex(where: { $0.id == video.id }) {
+            if next.entries[index].playlist == nil { next.entries[index].playlist = playlist }
+        } else {
+            let metadata = Video(
+                id: video.id, title: video.title, channelTitle: video.channelTitle, channelId: video.channelId,
+                thumbnailURL: video.thumbnailURL, duration: video.duration)
+            next.entries.append(OfflineEntry(video: metadata, playlist: playlist))
+        }
+        for track in tracks {
+            guard
+                !next.jobs.contains(where: {
+                    $0.videoID == video.id
+                        && ($0.track.id == track.id
+                            || track.id == OfflineTrack.automatic.id && [.video, .hls].contains($0.track.kind))
+                        && [.queued, .resolving, .downloading].contains($0.state)
+                })
+            else { continue }
+            next.jobs.append(
+                OfflineJob(
+                    id: UUID(), batch: batch, attempt: UUID(), videoID: video.id,
+                    track: track, state: .queued, progress: 0))
+        }
     }
 }

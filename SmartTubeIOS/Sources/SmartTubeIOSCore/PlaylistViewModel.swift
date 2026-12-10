@@ -108,6 +108,21 @@ public final class PlaylistViewModel {
         await fetchTask?.value
     }
 
+    /// Loads every remaining page, at most `maxPages` more, e.g. before downloading the whole playlist.
+    /// Returns false when a page failed (`error` says why) or the caller was cancelled.
+    public func loadAllPages(playlistId: String, maxPages: Int = 200) async -> Bool {
+        error = nil
+        if self.playlistId != playlistId || videos.isEmpty { load(playlistId: playlistId) }
+        await fetchTask?.value
+        var pages = 0
+        while error == nil, nextPageToken != nil, pages < maxPages, !Task.isCancelled {
+            fetchTask = Task { await fetch() }
+            await fetchTask?.value
+            pages += 1
+        }
+        return error == nil && !Task.isCancelled
+    }
+
     public func loadMoreIfNeeded(lastVideo: Video) {
         guard let last = videos.last, last.id == lastVideo.id,
             nextPageToken != nil, !isLoading
@@ -136,6 +151,9 @@ public final class PlaylistViewModel {
                 }
                 videos.append(contentsOf: tagged)
                 nextPageToken = group.nextPageToken
+                if offset == 0, playlistId == WatchLaterAutoDownload.playlistID {
+                    NotificationCenter.default.post(name: .watchLaterDidLoad, object: nil)
+                }
                 playlistLog.notice("fetchPlaylistVideos → \(tagged.count) videos (total \(self.videos.count))")
             }
         } catch {

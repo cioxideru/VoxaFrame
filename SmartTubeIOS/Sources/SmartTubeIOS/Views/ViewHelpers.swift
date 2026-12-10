@@ -360,6 +360,8 @@ enum AppSymbol {
 
     // MARK: - Content
     static let stackLayers = "square.stack"
+    /// A playlist saved for offline viewing, as a group in the Offline library.
+    static let offlinePlaylist = "rectangle.stack"
     static let film = "film"
     static let translation = "character.bubble"
     static let tvMediabox = "tv.and.mediabox"

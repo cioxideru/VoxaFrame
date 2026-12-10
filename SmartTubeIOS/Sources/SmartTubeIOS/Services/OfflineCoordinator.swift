@@ -101,6 +101,7 @@ public final class OfflineCoordinator {
         resolver = OfflineSourceResolver(api: api)
         #endif
         configureSponsor(settings: settings)
+        WatchLaterAutoDownloader.shared.configure(source: InnerTubeWatchLaterSource(api: api)) { settings.settings }
         start()
     }
     public func setForeground(_ foreground: Bool) {
@@ -430,6 +431,27 @@ public final class OfflineCoordinator {
 }
 
 extension OfflineCoordinator {
+    /// Queues several videos in one library write and one batch (one notification when all finish). Returns false
+    /// when the library is not ready or storage failed; videos already saved or being removed are left out.
+    @discardableResult func enqueue(_ items: [OfflineBatchItem], playlist: OfflinePlaylist? = nil) async -> Bool {
+        guard !items.isEmpty else { return true }
+        start()
+        await startup?.value
+        guard ready, !persistenceBlocked else { return false }
+        do {
+            apply(try await store.enqueue(items: items, playlist: playlist))
+            error = nil
+            pump()
+            await notifications.requestPermission()
+            return true
+        } catch {
+            blockPersistence(error)
+            return false
+        }
+    }
+}
+
+extension OfflineCoordinator {
     fileprivate var activeIDs: Set<UUID> {
         Set(snapshot.jobs.filter { [.resolving, .downloading].contains($0.state) }.map(\.attempt))
     }
@@ -462,6 +484,18 @@ extension OfflineCoordinator {
         Task {
             do {
                 apply(try await store.beginRemoval(videoID: videoID, jobID: jobID))
+                try await finishRemovals()
+                error = nil
+                pump()
+            } catch { blockPersistence(error) }
+        }
+    }
+    /// Removes several videos, e.g. a downloaded playlist group, with one cleanup pass.
+    func remove(videoIDs: [String]) {
+        guard !persistenceBlocked, !videoIDs.isEmpty else { return }
+        Task {
+            do {
+                for videoID in videoIDs { apply(try await store.beginRemoval(videoID: videoID)) }
                 try await finishRemovals()
                 error = nil
                 pump()

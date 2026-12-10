@@ -221,6 +221,7 @@ extension BrowseViewModel {
                     .filter { !present.contains($0.id) }
                 stamped.videos.insert(contentsOf: missing, at: 0)
                 videoGroups = stamped.videos.isEmpty ? [] : [stamped]
+                NotificationCenter.default.post(name: .watchLaterDidLoad, object: nil)
             }
         }
     }

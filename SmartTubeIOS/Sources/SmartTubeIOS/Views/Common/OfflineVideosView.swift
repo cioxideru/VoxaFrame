@@ -30,6 +30,7 @@ struct OfflineVideosView: View {
     @State private var showsDeleteAll = false
     @State private var sponsorToast: String?
     @State private var deletion: OfflineEntry?
+    @State private var groupDeletion: OfflinePlaylistGroup?
     @State private var selectedVideoID: String?
     /// Set once a video has filled the detail column; from then on only the person's choice is kept.
     @State private var hasShownVideo = false
@@ -166,6 +167,7 @@ struct OfflineVideosView: View {
             #elseif os(tvOS)
         .fullScreenCover(item: $playbackVideo) { video in PlayerView(video: video, api: api) }
             #endif
+            .offlinePlaylistDeletion($groupDeletion, isLocked: isLocked)
             .confirmationDialog(
                 Text("Delete “\(deletion?.video.title ?? "")”?", bundle: .module),
                 isPresented: Binding(get: { deletion != nil }, set: { if !$0 { deletion = nil } }),
@@ -322,6 +324,7 @@ struct OfflineVideosView: View {
             if let error = coordinator.error { OfflineStorageNotice(message: error) }
             // An explicit section keeps the rows in one section whether or not the storage notice is shown.
             Section {
+                playlistRows
                 entryRows
             }
         }
@@ -337,8 +340,34 @@ struct OfflineVideosView: View {
         #endif
     }
 
+    private func open(_ video: Video) {
+        #if os(iOS)
+        router.open(video: video, api: api)
+        #else
+        playbackVideo = video
+        #endif
+    }
+
+    /// Downloaded playlists, each one row that opens its videos.
+    private var playlistRows: some View {
+        ForEach(OfflinePlaylistGroups.groups(entries: snapshot.entries, jobs: snapshot.jobs)) { group in
+            NavigationLink {
+                OfflinePlaylistGroupView(playlistID: group.id, watchProgress: watchProgress, open: open)
+            } label: {
+                OfflinePlaylistGroupLabel(group: group)
+            }
+            .accessibilityIdentifier(AccessibilityID.offlinePlaylistGroup(group.id))
+            .offlineDeleteActions(
+                Text("Delete playlist and files", bundle: .module), isDisabled: isLocked,
+                identifier: AccessibilityID.offlineDeletePlaylistGroup(group.id)
+            ) {
+                groupDeletion = group
+            }
+        }
+    }
+
     private var entryRows: some View {
-        ForEach(snapshot.entries) { entry in
+        ForEach(OfflinePlaylistGroups.ungrouped(snapshot.entries)) { entry in
             let isSelected = showsColumns && selectedVideoID == entry.id
             let title = OfflinePresentation.title(of: entry.id, in: snapshot.entries)
             let entryLabel = OfflineEntryLabel(
@@ -346,13 +375,7 @@ struct OfflineVideosView: View {
                 status: OfflinePresentation.entryStatus(entry, jobs: snapshot.jobs),
                 tracks: OfflinePresentation.trackBadges(entry, jobs: snapshot.jobs),
                 progress: watchProgress[entry.id])
-            OfflinePlaybackControls(entry: entry) { video in
-                #if os(iOS)
-                router.open(video: video, api: api)
-                #else
-                playbackVideo = video
-                #endif
-            } content: {
+            OfflinePlaybackControls(entry: entry, open: open) {
                 if showsColumns {
                     Button {
                         selectedVideoID = entry.id
