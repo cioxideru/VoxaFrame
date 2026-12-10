@@ -65,6 +65,18 @@ private final class FakePoster: UploadNotificationPosting, @unchecked Sendable {
     }
 }
 
+/// A feed that signals when it is fetched and answers only once released.
+private struct GatedUploadSource: UploadFeedSource {
+    let feed: [Video]
+    let entered: AsyncStream<Void>.Continuation
+    let release: AsyncStream<Void>
+    func latestUploads() async -> [Video] {
+        entered.yield()
+        for await _ in release { break }
+        return feed
+    }
+}
+
 /// The setting the service reads, changeable mid-test.
 @MainActor
 private final class SettingsBox {
@@ -281,6 +293,56 @@ struct NewUploadAlertsTests {
         await harness.alerts.check(.background)
         #expect(harness.poster.posted == ["b", "c"])
         #expect(await harness.store.current().pending.isEmpty)
+    }
+
+    @Test("turning the feature off during a submission stops the batch and records nothing more")
+    func disableDuringSubmission() async throws {
+        let harness = try Harness()
+        await harness.alerts.check(.enabled)
+        harness.local.set([video("b"), video("c"), video("a")])
+        let (entered, enteredContinuation) = AsyncStream<String>.makeStream()
+        let (release, releaseContinuation) = AsyncStream<Void>.makeStream()
+        harness.poster.setOutcome { id in
+            enteredContinuation.yield(id)
+            for await _ in release { break }
+            return true
+        }
+        let alerts = harness.alerts
+        let running = Task { await alerts.check(.background) }
+        var submissions = entered.makeAsyncIterator()
+        #expect(await submissions.next() == "b")
+
+        harness.settings.settings.newUploadNotificationsEnabled = false
+        await harness.alerts.enabledChanged(false)
+        releaseContinuation.finish()
+        _ = await running.value
+
+        #expect(harness.poster.attempted == ["b"])
+        #expect(await harness.store.current() == SeenUploads())
+        #expect(harness.scheduler.cancels == 1)
+    }
+
+    @Test("turning the feature off cancels a running check before it submits anything")
+    func disableCancelsRunningCheck() async throws {
+        let harness = try Harness()
+        await harness.alerts.check(.enabled)
+        let (fetching, fetchingContinuation) = AsyncStream<Void>.makeStream()
+        let (release, releaseContinuation) = AsyncStream<Void>.makeStream()
+        let slow = GatedUploadSource(feed: [video("b"), video("a")], entered: fetchingContinuation, release: release)
+        harness.alerts.configure(
+            localSources: [slow], accountSource: nil, prepareAccount: { false },
+            settings: { [box = harness.settings] in box.settings }, playbackYielding: { false })
+        let alerts = harness.alerts
+        let running = Task { await alerts.check(.background) }
+        var started = fetching.makeAsyncIterator()
+        _ = await started.next()
+
+        // The setting is left on: only the cancellation from enabledChanged(false) stops the check.
+        await harness.alerts.enabledChanged(false)
+        releaseContinuation.finish()
+        #expect(await running.value == 0)
+        #expect(harness.poster.attempted.isEmpty)
+        #expect(await harness.store.current() == SeenUploads())
     }
 
     @Test("notification content groups by channel and opens the video")

@@ -145,7 +145,8 @@ public final class NewUploadAlerts {
     private let scheduler: any UploadRefreshScheduling
     private let now: @Sendable () -> Date
     private let sleep: @Sendable (TimeInterval) async throws -> Void
-    private var inFlight = false
+    /// The running check; disabling the feature cancels it.
+    private var activeCheck: Task<Int, Never>?
     private var timer: Task<Void, Never>?
 
     private convenience init() {
@@ -207,6 +208,8 @@ public final class NewUploadAlerts {
             #endif
             await check(.enabled)
         } else {
+            activeCheck?.cancel()
+            activeCheck = nil
             timer?.cancel()
             timer = nil
             scheduler.cancel()
@@ -260,12 +263,28 @@ public final class NewUploadAlerts {
 
     // MARK: Check
 
-    /// Runs one check when the policy allows it. Returns how many notifications were posted.
+    /// Runs one check when the policy allows it and none is running. Returns how many
+    /// notifications were delivered. Cancelling the caller (background expiry) or turning the
+    /// feature off cancels the check.
     @discardableResult
     func check(_ trigger: UploadCheckPolicy.Trigger) async -> Int {
-        guard !inFlight else { return 0 }
-        inFlight = true
-        defer { inFlight = false }
+        guard activeCheck == nil else { return 0 }
+        let task = Task { await self.runCheck(trigger) }
+        activeCheck = task
+        defer { if activeCheck == task { activeCheck = nil } }
+        return await withTaskCancellationHandler {
+            await task.value
+        } onCancel: {
+            task.cancel()
+        }
+    }
+
+    /// The feature is still on and this check has not been cancelled.
+    private var shouldContinue: Bool {
+        !Task.isCancelled && settings().newUploadNotificationsEnabled
+    }
+
+    private func runCheck(_ trigger: UploadCheckPolicy.Trigger) async -> Int {
         let state = await store.current()
         let context = UploadCheckPolicy.Context(
             enabled: settings().newUploadNotificationsEnabled, authorized: await poster.isAuthorized(),
@@ -284,9 +303,9 @@ public final class NewUploadAlerts {
             feeds.append(await source.latestUploads())
         }
         // A cancelled or switched-off check changes nothing; the next one sees the same videos.
-        guard !Task.isCancelled, settings().newUploadNotificationsEnabled else { return 0 }
-
-        let result = NewUploadDetector.evaluate(feeds: feeds, state: await store.current(), now: now())
+        let current = await store.current()
+        guard shouldContinue else { return 0 }
+        let result = NewUploadDetector.evaluate(feeds: feeds, state: current, now: now())
         await store.replace(with: result.state)
         let delivered = await deliver(result.state.pending)
         uploadLog.notice(
@@ -297,12 +316,15 @@ public final class NewUploadAlerts {
 
     /// Submits queued notifications one by one, recording each outcome as it happens: a refused
     /// one stays queued for a later check (up to the attempt limit), and an interruption leaves
-    /// the rest queued.
+    /// the rest queued. Turning the feature off stops before the next submission and records
+    /// nothing more (the store was cleared).
     private func deliver(_ pending: [SeenUploads.Pending]) async -> Int {
         var delivered = 0
         for item in pending.prefix(NewUploadDetector.maxNotificationsPerCheck) {
-            guard !Task.isCancelled else { break }
-            if await poster.post(item.video) {
+            guard shouldContinue else { break }
+            let accepted = await poster.post(item.video)
+            guard settings().newUploadNotificationsEnabled else { break }
+            if accepted {
                 await store.delivered(item.video.id)
                 delivered += 1
             } else {
