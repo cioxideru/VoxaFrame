@@ -113,6 +113,9 @@ public enum NewUploadDetector {
 
     /// Shorts, live streams and premieres are not announced (they are still remembered as seen).
     /// Shorts are recognised where the feed says so: the RSS Shorts playlist and the InnerTube flags.
+    /// Live streams and premieres are flagged only by InnerTube (the account's subscriptions): a
+    /// channel's Atom feed does not mark them, and telling them apart would cost a request per
+    /// video, so followed channels and RSS feeds announce them like any upload.
     public static func isAnnounceable(_ video: Video) -> Bool {
         !video.isShort && !video.isLive && !video.isUpcoming
     }

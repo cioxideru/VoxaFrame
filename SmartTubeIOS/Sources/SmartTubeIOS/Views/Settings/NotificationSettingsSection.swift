@@ -34,7 +34,7 @@ private struct NewUploadNotificationsSection: View {
         } footer: {
             VStack(alignment: .leading, spacing: VFSpace.s8) {
                 Text(
-                    "Get a notification when a followed channel, a YouTube RSS feed or, when signed in, one of your subscriptions posts a video. Shorts and live streams are skipped.",
+                    "Get a notification when a followed channel, a YouTube RSS feed or, when signed in, one of your subscriptions posts a video. Shorts are skipped. Live streams and premieres are skipped only for your subscriptions: channel feeds don't mark them.",
                     bundle: .module)
                 if permissionDenied {
                     Text("Notifications are turned off for VoxaFrame. Allow them in System Settings.", bundle: .module)

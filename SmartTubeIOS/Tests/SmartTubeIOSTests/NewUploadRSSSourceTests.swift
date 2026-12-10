@@ -64,5 +64,21 @@ struct NewUploadRSSSourceTests {
             feeds: feeds, followed: followed, load: { _ in feed(["x"]) })
         #expect(await source.latestUploads().isEmpty)
     }
+
+    @Test("RSS entries carry no live or premiere flag, so channel feeds announce them (Settings says so)")
+    func liveAndPremieresAreNotClassified() async throws {
+        let channel = "UClive"
+        let feeds = RSSFeedStore(suiteName: "rss-\(UUID().uuidString)")
+        await feeds.addFeed(RSSFeedInfo(title: "RSS", feedURL: try #require(RSSFeedInfo.feedURL(for: channel))))
+        let uploadsURL = YouTubeRSS.feedURL(for: channel)
+        let source = RSSChannelFeedsUploadSource(
+            feeds: feeds, followed: LocalSubscriptionStore(suiteName: "follow-\(UUID().uuidString)"),
+            load: { url in url == uploadsURL ? feed(["stream1", "premiere1"]) : nil })
+
+        let videos = await source.latestUploads()
+        #expect(videos.map(\.id) == ["stream1", "premiere1"])
+        #expect(videos.allSatisfy { !$0.isLive && !$0.isUpcoming })
+        #expect(videos.allSatisfy(NewUploadDetector.isAnnounceable))
+    }
 }
 #endif
