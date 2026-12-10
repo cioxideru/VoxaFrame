@@ -217,6 +217,45 @@ extension NowPlayingSuites {
             #expect(center.duration == 300)
         }
 
+        /// A parked reopen skips the loading path, so it must restore the rate observer `stop()` removed: player
+        /// rate changes (playback starting after buffering, speed changes) and play/pause still reach the lock screen.
+        @Test func reopeningAParkedVideoKeepsPublishingRateChanges() async {
+            let video = Video(id: "parked-rate", title: "Parked", channelTitle: "Channel", duration: 300)
+            let (model, center) = makeOwner(video: video)
+            defer {
+                model.stop()
+                release(model)
+            }
+            model.audioSession = PlaybackAudioSession(driver: .init(configure: {}, setActive: { _ in }))
+            model.player.replaceCurrentItem(with: NowPlayingReadyItem(url: URL(fileURLWithPath: "/nonexistent/r.mp4")))
+            model.updateNowPlayingInfo()
+            model.stop()
+            #expect(model.rateObserver == nil)
+            model.load(video: video, incognito: model.isIncognito)
+            #expect(model.rateObserver != nil)
+            // Let the reopen's own audio-session start finish (it publishes too) before checking the observer.
+            #expect(await eventually { model.audioPlaybackTask == nil })
+
+            // A rate the lock screen no longer matches (published before the player changed speed or started):
+            // the player's own rate change must republish it.
+            model.nowPlayingInfoCache[MPNowPlayingInfoPropertyPlaybackRate] = NSNumber(value: 1.5)
+            let writes = center.writes
+            model.player.rate = 2
+            model.player.rate = 0
+            #expect(await eventually { center.writes > writes && center.rate == model.nowPlayingRate })
+
+            model.isPlaying = true
+            model.togglePlayPause()
+            #expect(center.playbackState == .paused)
+            #expect(center.rate == 0)
+        }
+
+        private func eventually(_ condition: @MainActor () -> Bool) async -> Bool {
+            let deadline = ContinuousClock.now + .seconds(3)
+            while !condition(), ContinuousClock.now < deadline { await Task.yield() }
+            return condition()
+        }
+
         @Test func onlyTheLockScreenOwnerWritesTheSharedInfo() {
             let (owner, center) = makeOwner()
             defer { release(owner) }

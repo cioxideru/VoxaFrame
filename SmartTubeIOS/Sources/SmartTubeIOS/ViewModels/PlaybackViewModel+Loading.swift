@@ -136,6 +136,8 @@ extension PlaybackViewModel {
         error = nil
         wasPlayingBeforeSuspend = false
         observePlaybackEndAndStalls(for: parkedItem)
+        // stop() invalidated the rate observer; without it isPlaying and the lock-screen rate stop following the player.
+        setupRateObserver()
         #if canImport(UIKit)
         UIApplication.shared.isIdleTimerDisabled = true
         #endif
