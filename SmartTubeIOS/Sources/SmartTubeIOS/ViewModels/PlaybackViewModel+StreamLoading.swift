@@ -137,7 +137,7 @@ extension PlaybackViewModel {
         let sponsorCached = applyInitialSponsorSegments(video: video, cached: cached)
 
         // Restore saved watch position (mirrors VideoStateController); YouTube's full completion starts from 0.
-        let savedState = await VideoStateStore.shared.resumeState(for: video)
+        let savedState = await videoStates.resumeState(for: video)
         try Task.checkCancellation()
         guard currentVideo?.id == video.id else { return }
         restoreSavedPosition(savedState, for: video)
@@ -270,6 +270,13 @@ extension PlaybackViewModel {
     func restoreSavedPosition(_ state: VideoStateStore.State?, for video: Video) {
         // Shorts always start from the beginning, including a swipe back to a watched Short.
         savedPositionToRestore = !video.isShort && (state?.position ?? 0) > 5 ? state?.position : nil
+    }
+
+    /// Seeks once to the position `restoreSavedPosition` chose, when the item becomes ready.
+    func seekToSavedPositionIfNeeded() {
+        guard let pos = savedPositionToRestore, pos > 0 else { return }
+        savedPositionToRestore = nil
+        seek(to: pos)
     }
 
     private func initialPlayerInfo(

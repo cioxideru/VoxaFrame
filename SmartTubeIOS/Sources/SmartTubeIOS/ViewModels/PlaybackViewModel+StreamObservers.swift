@@ -66,10 +66,7 @@ extension PlaybackViewModel {
         // (every seekBar drag computes fraction*0 = 0).
         updateInitialItemDuration(item)
 
-        if let pos = self.savedPositionToRestore, pos > 0 {
-            self.savedPositionToRestore = nil
-            self.seek(to: pos)
-        }
+        self.seekToSavedPositionIfNeeded()
         // Load alternate audio renditions (dubbed / translated tracks).
         self.loadAudioTracks(from: item)  // Dismiss the spinner: the first frame is ready to display.
         // Previously this was done after player.rate was set, which

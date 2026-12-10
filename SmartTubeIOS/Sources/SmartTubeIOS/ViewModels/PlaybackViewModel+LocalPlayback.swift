@@ -21,9 +21,12 @@ extension PlaybackViewModel {
         itemObserverTask = Task { [weak self, offlineMedia] in
             do {
                 let item = try await offlineMedia.item(video: video)
+                // Same resume rules as streaming: YouTube's full completion and Shorts start from 0.
+                let savedState = await self?.videoStates.resumeState(for: video)
                 guard let self, !Task.isCancelled, currentVideo?.hasSamePlaybackSource(as: video) == true else {
                     return
                 }
+                restoreSavedPosition(savedState, for: video)
                 logLocalPlaybackStep("asset prepared")
                 if let knownDuration = video.duration, knownDuration.isFinite, knownDuration > 0 {
                     duration = knownDuration
@@ -78,6 +81,7 @@ extension PlaybackViewModel {
                     self.lastSuccessfulStreamType = "local-file"
                     self.logLocalPlaybackStep("readyToPlay")
                     self.updateInitialItemDuration(item)
+                    self.seekToSavedPositionIfNeeded()
                     self.refreshBufferedSpan()
                     // OfflineMedia already selected the saved audio; online language preferences must not replace it.
                     self.isLoading = false
