@@ -82,7 +82,8 @@ extension BrowseViewModel {
                 videoGroups = deduped.videos.isEmpty ? [] : [deduped]
             }
         } else {
-            let videos = await LocalSubscriptionFeedService.shared.fetchFeed(api: api)
+            // Throws when every followed channel failed, so a refresh keeps the shown feed and reports the error.
+            let videos = try await guestSubscriptionFeed(api)
             if !Task.isCancelled {
                 isAuthRequired = false
                 let deduped = deduplicated(videos)

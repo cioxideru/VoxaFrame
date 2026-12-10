@@ -52,6 +52,8 @@ public final class BrowseViewModel {
     internal let api: any InnerTubeAPIProtocol
     internal let localHistory: LocalWatchHistoryStore
     internal let watchLaterMembership: WatchLaterMembershipStore
+    /// The signed-out Subscriptions feed (`LocalSubscriptionFeedService.loadFeed`); tests pass a fake.
+    internal let guestSubscriptionFeed: @Sendable (any InnerTubeAPIProtocol) async throws -> [Video]
     private var fetchTask: Task<Void, Never>?
     /// The last error came from the next page; `retryAfterError()` fetches that page again.
     @ObservationIgnored private var nextPageFailed = false
@@ -66,8 +68,12 @@ public final class BrowseViewModel {
     public init(
         api: any InnerTubeAPIProtocol = InnerTubeAPI(), initialSection: BrowseSection? = nil,
         localHistory: LocalWatchHistoryStore = .shared,
-        watchLaterMembership: WatchLaterMembershipStore = .shared
+        watchLaterMembership: WatchLaterMembershipStore = .shared,
+        guestSubscriptionFeed: @escaping @Sendable (any InnerTubeAPIProtocol) async throws -> [Video] = {
+            try await LocalSubscriptionFeedService.shared.loadFeed(api: $0)
+        }
     ) {
+        self.guestSubscriptionFeed = guestSubscriptionFeed
         self.localHistory = localHistory
         self.watchLaterMembership = watchLaterMembership
         self.api = api

@@ -10,6 +10,14 @@ import Foundation
 // Implemented as a Sendable struct — all mutable state lives in the actor dependencies
 // (LocalSubscriptionStore, LocalSubscriptionFeedCache) that are passed as parameters.
 
+public enum LocalSubscriptionFeedError: LocalizedError, Equatable {
+    case allChannelsFailed
+
+    public var errorDescription: String? {
+        "Couldn't load your subscriptions. Check your connection and try again."
+    }
+}
+
 public struct LocalSubscriptionFeedService: Sendable {
 
     // MARK: - Singleton
@@ -43,6 +51,17 @@ public struct LocalSubscriptionFeedService: Sendable {
         cache: LocalSubscriptionFeedCache = .shared,
         api: any InnerTubeAPIProtocol
     ) async -> [Video] {
+        (try? await loadFeed(store: store, cache: cache, api: api)) ?? []
+    }
+
+    /// `fetchFeed`, but throws `LocalSubscriptionFeedError.allChannelsFailed` when there are followed channels
+    /// and not one of them loaded (offline, every RSS and InnerTube request failed), so a refresh can keep the
+    /// feed it shows instead of replacing it with an empty one. A valid empty channel feed counts as loaded.
+    public func loadFeed(
+        store: LocalSubscriptionStore = .shared,
+        cache: LocalSubscriptionFeedCache = .shared,
+        api: any InnerTubeAPIProtocol
+    ) async throws -> [Video] {
         let channels = await store.allChannels()
         guard !channels.isEmpty, !Task.isCancelled else { return [] }
 
@@ -51,6 +70,7 @@ public struct LocalSubscriptionFeedService: Sendable {
         let forceRSS = channels.count >= 125
 
         var allVideos: [Video] = []
+        var loadedChannels = 0
         var metadataUpdates: [(channelId: String, name: String)] = []
 
         await withTaskGroup(of: ChannelResult?.self) { group in
@@ -65,6 +85,7 @@ public struct LocalSubscriptionFeedService: Sendable {
                     break
                 }
                 if let result {
+                    loadedChannels += 1
                     allVideos.append(contentsOf: result.feed.videos)
                     if let name = result.feed.channelName {
                         metadataUpdates.append((result.channelId, name))
@@ -75,6 +96,8 @@ public struct LocalSubscriptionFeedService: Sendable {
                 }
             }
         }
+
+        if loadedChannels == 0, !Task.isCancelled { throw LocalSubscriptionFeedError.allChannelsFailed }
 
         // Persist any updated channel names / thumbnails from RSS
         for update in metadataUpdates {
