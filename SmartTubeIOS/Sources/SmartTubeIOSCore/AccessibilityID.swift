@@ -108,6 +108,9 @@ public enum AccessibilityID {
     public static var subscriptionCancel: String { "subscription.cancel" }
     public static var subscriptionRetry: String { "subscription.retry" }
     public static var subscriptionList: String { "subscription.list" }
+    public static var subscriptionSearchField: String { "subscription.searchField" }
+    public static var subscriptionSearchClear: String { "subscription.searchClear" }
+    public static var subscriptionSearchEmpty: String { "subscription.searchEmpty" }
     public static func subscriptionRow(_ id: String) -> String { "subscription.row.\(id)" }
     public static func subscriptionRemove(_ id: String) -> String { "subscription.remove.\(id)" }
     public static var homeSubscriptionsChannelFilter: String { "home.subscriptionsChannelFilter" }

@@ -44,6 +44,10 @@ public final class BrowseViewModel {
     /// Timestamp of the last successful content fetch for the current section.
     /// Used to detect stale feeds after the app returns from background.
     public private(set) var loadedAt: Date? = nil
+    /// Bumped whenever `videoGroups` is replaced rather than appended to: emptied for a load, or swapped for a
+    /// loaded first page (a refresh that kept the list). Not during loading, pagination or a failed load. The view
+    /// resets layout state tied to positions in the old feed, as with `HomeViewModel.feedGeneration`.
+    public private(set) var feedGeneration = 0
     /// A video to open immediately via deeplink / URL interception.
     /// Cleared by the UI after the player is presented.
     public var deepLinkedVideo: Video?
@@ -52,6 +56,8 @@ public final class BrowseViewModel {
     internal let api: any InnerTubeAPIProtocol
     internal let localHistory: LocalWatchHistoryStore
     internal let watchLaterMembership: WatchLaterMembershipStore
+    /// The signed-out Subscriptions feed (`LocalSubscriptionFeedService.loadFeed`); tests pass a fake.
+    internal let guestSubscriptionFeed: @Sendable (any InnerTubeAPIProtocol) async throws -> [Video]
     private var fetchTask: Task<Void, Never>?
     /// The last error came from the next page; `retryAfterError()` fetches that page again.
     @ObservationIgnored private var nextPageFailed = false
@@ -66,8 +72,12 @@ public final class BrowseViewModel {
     public init(
         api: any InnerTubeAPIProtocol = InnerTubeAPI(), initialSection: BrowseSection? = nil,
         localHistory: LocalWatchHistoryStore = .shared,
-        watchLaterMembership: WatchLaterMembershipStore = .shared
+        watchLaterMembership: WatchLaterMembershipStore = .shared,
+        guestSubscriptionFeed: @escaping @Sendable (any InnerTubeAPIProtocol) async throws -> [Video] = {
+            try await LocalSubscriptionFeedService.shared.loadFeed(api: $0)
+        }
     ) {
+        self.guestSubscriptionFeed = guestSubscriptionFeed
         self.localHistory = localHistory
         self.watchLaterMembership = watchLaterMembership
         self.api = api
@@ -170,8 +180,20 @@ public final class BrowseViewModel {
         loadContent(for: section, refresh: true, source: "reload")
     }
 
+    /// Waits for the load or page request in flight; lets tests await `loadContent` instead of a wall clock.
+    internal func awaitCurrentLoad() async {
+        await fetchTask?.value
+    }
+
     public func refreshChannels() async {
-        loadContent(refresh: false, source: "refreshChannels")
+        await refresh()
+    }
+
+    /// Pull to refresh: reloads the current section while its list stays on screen and returns once the load
+    /// has finished, so the system spinner stays until then. The new list replaces the old one in one swap
+    /// (History drops the pages kept below as well); a failed load leaves the old list and sets `error`.
+    public func refresh() async {
+        loadContent(refresh: false, keepingLoadedPages: false, source: "pullToRefresh")
         await fetchTask?.value
     }
 
@@ -221,7 +243,12 @@ public final class BrowseViewModel {
 
     // MARK: - Loading
 
-    public func loadContent(for section: BrowseSection? = nil, refresh: Bool = false, source: String = "unknown") {
+    /// `refresh` empties the list before loading; otherwise it stays on screen until the new one arrives.
+    /// `keepingLoadedPages`: a History load that keeps the list keeps the pages already loaded below the new top.
+    public func loadContent(
+        for section: BrowseSection? = nil, refresh: Bool = false, keepingLoadedPages: Bool = true,
+        source: String = "unknown"
+    ) {
         error = nil
         nextPageFailed = false
         let target = section ?? currentSection
@@ -233,6 +260,7 @@ public final class BrowseViewModel {
         )
         if refresh {
             videoGroups = []
+            feedGeneration += 1
             subscribedChannels = []
             loadedAt = nil
             enrichTask?.cancel()
@@ -240,7 +268,7 @@ public final class BrowseViewModel {
         }
         fetchTask?.cancel()
         isLoading = true
-        fetchTask = Task { await fetchSection(target) }
+        fetchTask = Task { await fetchSection(target, keepingLoadedPages: keepingLoadedPages) }
     }
 
     public func loadMoreIfNeeded(lastVideo: Video) {
@@ -360,13 +388,13 @@ extension BrowseViewModel {
         ProcessInfo.processInfo.arguments.contains("--uitesting-extended-fetch-timeout") ? 60 : 20
     }
 
-    private func fetchSection(_ section: BrowseSection) async {
+    private func fetchSection(_ section: BrowseSection, keepingLoadedPages: Bool) async {
         guard !Task.isCancelled else { return }
         defer { if !Task.isCancelled { isLoading = false } }
         browseLog.notice("Fetching section: \(section.title) (\(String(describing: section.type)))")
         do {
             try await withThrowingTaskGroup(of: Void.self) { group in
-                group.addTask { try await self.fetchSectionBody(section) }
+                group.addTask { try await self.fetchSectionBody(section, keepingLoadedPages: keepingLoadedPages) }
                 group.addTask {
                     try await Task.sleep(for: .seconds(Self.fetchTimeoutSeconds))
                     throw BrowseError.timeout
@@ -398,7 +426,7 @@ extension BrowseViewModel {
         }
     }
 
-    private func fetchSectionBody(_ section: BrowseSection) async throws {
+    private func fetchSectionBody(_ section: BrowseSection, keepingLoadedPages: Bool) async throws {
         switch section.type {
 
         case .home, .recommended:
@@ -415,7 +443,7 @@ extension BrowseViewModel {
                 }
                 return
             }
-            try await fetchHistorySection()
+            try await fetchHistorySection(keepingLoadedPages: keepingLoadedPages)
 
         case .playlists:
             try await fetchPlaylistsSection()
@@ -455,7 +483,10 @@ extension BrowseViewModel {
         case .settings:
             break
         }
-        if !Task.isCancelled { loadedAt = Date() }
+        if !Task.isCancelled {
+            loadedAt = Date()
+            feedGeneration += 1
+        }
     }
 
     private func fetchNextPage(for section: BrowseSection, autoChainDepth: Int = 0) async {

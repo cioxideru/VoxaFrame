@@ -195,7 +195,7 @@ extension HomeView {
                     }
                 }
                 .accessibilityIdentifier(AccessibilityID.homeSectionFeed)
-                .refreshable { sectionVM.loadContent(refresh: true) }
+                .refreshable { await sectionVM.refresh() }
                 #if os(iOS)
                 .background { Color.clear.contentShape(Rectangle()).modifier(sectionSwipe) }
                 #endif

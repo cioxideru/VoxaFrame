@@ -122,7 +122,7 @@ struct BrowseViewModelTests {
     }
 
     @Test("loadContent for .subscriptions calls fetchSubscriptions and populates videoGroups")
-    func loadSubscriptionsPopulatesGroups() async {
+    func loadSubscriptionsPopulatesGroups() async throws {
         let mock = MockInnerTubeAPI()
         mock.subscriptionsResult = VideoGroup(title: "Subs", videos: [makeVideo("subvid_AAAA")])
 
@@ -130,11 +130,11 @@ struct BrowseViewModelTests {
         let vm = BrowseViewModel(api: mock, initialSection: section)
         await vm.updateAuthToken("fake-token")  // authenticated path
         vm.loadContent(for: section, refresh: true, source: "test")
-        await waitForTasks(until: { !vm.videoGroups.isEmpty })
+        await vm.awaitCurrentLoad()
 
         #expect(mock.calls.contains { $0.method == "fetchSubscriptions" })
-        #expect(!vm.videoGroups.isEmpty)
-        #expect(vm.videoGroups[0].videos[0].id == "subvid_AAAA")
+        let first = try #require(vm.videoGroups.first?.videos.first)
+        #expect(first.id == "subvid_AAAA")
     }
 
     @Test("Disabled history is empty before authentication and selection, and can be enabled again")

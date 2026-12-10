@@ -64,6 +64,11 @@ public final class PlaylistViewModel {
     private var playlistId: String = ""
     private var nextPageToken: String?
     private var fetchTask: Task<Void, Never>?
+    /// Numbers each load or page request; only the newest one may change the videos or clear `isLoading`, so a
+    /// cancelled page that finishes late cannot reopen pagination during a refresh.
+    private var requestGeneration = 0
+    /// The generation still in flight (scheduled or fetching); nil when idle. Blocks pagination synchronously.
+    private var activeGeneration: Int?
     private let api: any InnerTubeAPIProtocol
     private let queueLoader: any QueuedPlaylistLoader
     private var hideObserverTasks: [Task<Void, Never>] = []
@@ -82,7 +87,9 @@ public final class PlaylistViewModel {
         // Delegates to `queueLoader` so this ViewModel is not coupled to
         // CurrentQueueStore's concrete type or magic playlist ID.
         fetchTask?.cancel()
+        let generation = beginRequest()
         fetchTask = Task {
+            defer { endRequest(generation) }
             if let queuedVideos = await self.queueLoader.loadQueuedVideos(for: playlistId) {
                 self.videos = queuedVideos
                 return
@@ -93,53 +100,95 @@ public final class PlaylistViewModel {
             if !refresh && self.playlistId == playlistId && !self.videos.isEmpty {
                 return
             }
-            if refresh || self.playlistId != playlistId {
+            // A refresh of the playlist on screen keeps its videos until the first page replaces them in one swap
+            // (a failed refresh leaves them); another playlist starts empty.
+            let keepsList = refresh && self.playlistId == playlistId && !self.videos.isEmpty
+            if !keepsList && (refresh || self.playlistId != playlistId) {
                 self.playlistId = playlistId
                 self.videos = []
                 self.nextPageToken = nil
             }
-            await self.fetch()
+            await self.fetch(replacingList: keepsList, generation: generation)
         }
     }
 
     /// Reloads and returns when the videos are in, e.g. for `.task` and `.refreshable`.
+    /// The videos on screen stay until the new ones replace them.
     public func refresh(playlistId: String) async {
         load(playlistId: playlistId, refresh: true)
         await fetchTask?.value
     }
 
-    public func loadMoreIfNeeded(lastVideo: Video) {
-        guard let last = videos.last, last.id == lastVideo.id,
-            nextPageToken != nil, !isLoading
-        else { return }
-        fetchTask = Task { await fetch() }
+    /// Waits for the load or page request in flight; lets tests await `load` instead of a wall clock.
+    internal func awaitCurrentLoad() async {
+        await fetchTask?.value
     }
 
-    private func fetch() async {
+    /// Try Again after an error: clears it and reloads through the refresh path, which keeps the videos on screen
+    /// (a plain `load` returns early while the list is not empty).
+    public func retryAfterError(playlistId: String) {
+        error = nil
+        load(playlistId: playlistId, refresh: true)
+    }
+
+    public func loadMoreIfNeeded(lastVideo: Video) {
+        guard let last = videos.last, last.id == lastVideo.id,
+            nextPageToken != nil, !isLoading, activeGeneration == nil
+        else { return }
+        let generation = beginRequest()
+        fetchTask = Task {
+            defer { endRequest(generation) }
+            await fetch(replacingList: false, generation: generation)
+        }
+    }
+
+    private func beginRequest() -> Int {
+        requestGeneration += 1
+        activeGeneration = requestGeneration
+        return requestGeneration
+    }
+
+    private func endRequest(_ generation: Int) {
+        guard activeGeneration == generation else { return }
+        activeGeneration = nil
+        isLoading = false
+    }
+
+    private func isCurrent(_ generation: Int) -> Bool {
+        !Task.isCancelled && requestGeneration == generation
+    }
+
+    /// `replacingList`: loads the first page and swaps it in for the current videos instead of appending.
+    private func fetch(replacingList: Bool, generation: Int) async {
+        guard isCurrent(generation) else { return }
         isLoading = true
-        defer { isLoading = false }
-        playlistLog.notice("fetchPlaylistVideos id=\(self.playlistId) page=\(self.nextPageToken ?? "first")")
+        let token = replacingList ? nil : nextPageToken
+        playlistLog.notice("fetchPlaylistVideos id=\(self.playlistId) page=\(token ?? "first")")
         do {
             let group = try await retryWithBackoff(label: "PlaylistVM") {
-                try await api.fetchPlaylistVideos(playlistId: self.playlistId, continuationToken: self.nextPageToken)
+                try await api.fetchPlaylistVideos(playlistId: self.playlistId, continuationToken: token)
             }
-            if !Task.isCancelled {
+            if isCurrent(generation) {
                 // Tag each video with the playlistId and its position so the player
                 // can navigate next/prev in the correct order. The offset accounts for
                 // previously-loaded pages so indices are monotonically increasing.
-                let offset = videos.count
+                let offset = replacingList ? 0 : videos.count
                 let tagged = group.videos.enumerated().map { (idx, v) -> Video in
                     var copy = v
                     copy.playlistId = playlistId
                     copy.playlistIndex = offset + idx
                     return copy
                 }
-                videos.append(contentsOf: tagged)
+                if replacingList {
+                    videos = tagged
+                } else {
+                    videos.append(contentsOf: tagged)
+                }
                 nextPageToken = group.nextPageToken
                 playlistLog.notice("fetchPlaylistVideos → \(tagged.count) videos (total \(self.videos.count))")
             }
         } catch {
-            if !Task.isCancelled {
+            if isCurrent(generation) {
                 playlistLog.error("fetchPlaylistVideos error: \(ViewModelLogger.errorSummary(error))")
                 self.error = error
             }

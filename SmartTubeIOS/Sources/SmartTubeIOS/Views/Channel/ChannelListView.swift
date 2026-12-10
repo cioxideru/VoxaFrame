@@ -9,6 +9,9 @@ import SwiftUI
 
 struct ChannelListView: View {
     let channels: [Channel]
+    /// Search text of the name filter. HomeView owns it, so it survives a reload that swaps this list
+    /// for a spinner and a trip to a channel page and back.
+    @Binding var query: String
     let changingIDs: Set<String>
     let onSelect: (Channel) -> Void
     let onUnsubscribe: (Channel) async -> Void
@@ -21,23 +24,46 @@ struct ChannelListView: View {
 
     var body: some View {
         #if os(tvOS)
-        ScrollView {
-            LazyVStack(spacing: 0) {
-                ForEach(channels) { channel in
-                    row(channel)
-                    Divider()
-                        .padding(.leading, VFSpace.s48 + VFSpace.s24)
+        VStack(spacing: VFSpace.s16) {
+            ChannelSearchField(query: $query)
+                .focusSection()
+            ScrollView {
+                LazyVStack(spacing: 0) {
+                    ForEach(visibleChannels) { channel in
+                        row(channel)
+                        Divider()
+                            .padding(.leading, VFSpace.s48 + VFSpace.s24)
+                    }
                 }
             }
+            .overlay {
+                if visibleChannels.isEmpty {
+                    ContentUnavailableView.search(text: query)
+                        .accessibilityIdentifier(AccessibilityID.subscriptionSearchEmpty)
+                }
+            }
+            .focusSection()
         }
-        .focusSection()
         .confirmationDialog("Unsubscribe?", isPresented: $confirmUnsubscribe, titleVisibility: .visible) {
             confirmationButtons
         } message: {
             Text(pendingRemoval?.title ?? "")
         }
         #else
-        List(channels) { channel in
+        VStack(spacing: 0) {
+            ChannelSearchField(query: $query)
+            channelList
+        }
+        #endif
+    }
+
+    private var visibleChannels: [Channel] {
+        ChannelSearchFilter.filter(channels, query: query)
+    }
+
+    #if !os(tvOS)
+    private var channelList: some View {
+        List(visibleChannels) { channel in
             row(channel)
                 .listRowInsets(EdgeInsets(top: 0, leading: VFSpace.s16, bottom: 0, trailing: VFSpace.s16))
                 .swipeActions(edge: .trailing, allowsFullSwipe: false) {
@@ -51,6 +77,13 @@ struct ChannelListView: View {
                 }
         }
         .listStyle(.plain)
+        .scrollDismissesKeyboard(.immediately)
+        .overlay {
+            if visibleChannels.isEmpty {
+                ContentUnavailableView.search(text: query)
+                    .accessibilityIdentifier(AccessibilityID.subscriptionSearchEmpty)
+            }
+        }
         .refreshable { await onRefresh() }
         .accessibilityIdentifier(AccessibilityID.subscriptionList)
         .confirmationDialog("Unsubscribe?", isPresented: $confirmUnsubscribe, titleVisibility: .visible) {
@@ -58,8 +91,8 @@ struct ChannelListView: View {
         } message: {
             Text(pendingRemoval?.title ?? "")
         }
-        #endif
     }
+    #endif
 
     private func row(_ channel: Channel) -> some View {
         HStack(spacing: VFSpace.s12) {
@@ -103,6 +136,58 @@ struct ChannelListView: View {
         .accessibilityIdentifier(AccessibilityID.subscriptionConfirm)
         Button("Cancel", role: .cancel) { pendingRemoval = nil }
             .accessibilityIdentifier(AccessibilityID.subscriptionCancel)
+    }
+}
+
+// MARK: - ChannelSearchField
+
+/// The name filter above the Channels list. An inline field rather than `.searchable`: Home hides its
+/// navigation bar and the app's Search tab already owns the system search field. On tvOS it is the plain
+/// focusable field (Select opens the system keyboard, which also clears it).
+private struct ChannelSearchField: View {
+    @Binding var query: String
+
+    var body: some View {
+        #if os(tvOS)
+        field
+        #else
+        HStack(spacing: VFSpace.s8) {
+            Image(systemName: AppSymbol.search)
+                .foregroundStyle(.secondary)
+                .accessibilityHidden(true)
+            field
+            if !query.isEmpty {
+                Button {
+                    query = ""
+                } label: {
+                    Label {
+                        Text("Clear search", bundle: .module)
+                    } icon: {
+                        Image(systemName: AppSymbol.xmarkCircle)
+                    }
+                    .labelStyle(.iconOnly)
+                    .foregroundStyle(.secondary)
+                    .frame(minWidth: VFTarget.touch, minHeight: VFTarget.touch)
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier(AccessibilityID.subscriptionSearchClear)
+            }
+        }
+        .frame(minHeight: VFTarget.touch)
+        .padding(.leading, VFSpace.s12)
+        .background(.quaternary, in: RoundedRectangle(cornerRadius: VFRadius.small, style: .continuous))
+        .padding(.horizontal, VFSpace.s16)
+        .padding(.vertical, VFSpace.s8)
+        #endif
+    }
+
+    private var field: some View {
+        TextField(text: $query, prompt: Text("Search channels", bundle: .module)) {
+            Text("Search channels", bundle: .module)
+        }
+        .autocorrectionDisabled()
+        .submitLabel(.search)
+        .accessibilityIdentifier(AccessibilityID.subscriptionSearchField)
     }
 }
 

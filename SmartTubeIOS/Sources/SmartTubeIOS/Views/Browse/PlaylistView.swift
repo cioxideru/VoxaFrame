@@ -59,7 +59,7 @@ public struct PlaylistView: View {
         }
         #endif
         .alert("Error", isPresented: .constant(vm.error != nil), presenting: vm.error) { _ in
-            Button("Try Again") { vm.load(playlistId: playlistId) }
+            Button("Try Again") { vm.retryAfterError(playlistId: playlistId) }
             Button("Dismiss", role: .cancel) { vm.error = nil }
         } message: { err in
             Text(err.localizedDescription)
@@ -198,7 +198,7 @@ public struct PlaylistView: View {
             feedWidth = $0
         }
         .accessibilityIdentifier("playlistView.feed")
-        .refreshable { vm.load(playlistId: playlistId, refresh: true) }
+        .refreshable { await vm.refresh(playlistId: playlistId) }
     }
 
     private var isQueue: Bool { playlistId == CurrentQueueStore.playlistID }

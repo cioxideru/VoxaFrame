@@ -36,6 +36,8 @@ public struct HomeView: View {
     @State var selectedPlaylist: Video?
     @State private var shortsPresentation: ShortsPresentation?
     @State private var channelDestination: ChannelDestination?
+    /// Name filter of the Channels list; kept here so reloads and channel pages do not clear it.
+    @State private var channelQuery = ""
     /// #62: nil = show every subscribed channel's videos. Session-only (not persisted
     /// to AppSettings) — reset when the Subscriptions videoGroups reload from scratch,
     /// same lifetime as a search filter rather than a durable preference.
@@ -145,9 +147,9 @@ public struct HomeView: View {
         }
         #endif
         .onChange(of: homeVM.feedGeneration) { homeLayout = HomeFeedLayout() }
-        .onChange(of: sectionVM.loadedAt) {
-            if sectionVM.loadedAt == nil { sectionLayout = HomeFeedLayout() }
-        }
+        // A replaced section feed (emptied, or swapped in by a refresh) drops the old layout: blocks settled
+        // without Shorts would otherwise keep new Shorts out.
+        .onChange(of: sectionVM.feedGeneration) { sectionLayout = HomeFeedLayout() }
         .onChange(of: subscriptionsChannelFilter) { sectionLayout = HomeFeedLayout() }
         .onChange(of: visibleSections) { _, newSections in
             if !newSections.contains(selectedSection), let first = newSections.first {
@@ -353,7 +355,7 @@ extension HomeView {
                     feedEmptyState
                 } else if !sectionVM.subscribedChannels.isEmpty {
                     ChannelListView(
-                        channels: sectionVM.subscribedChannels,
+                        channels: sectionVM.subscribedChannels, query: $channelQuery,
                         changingIDs: sectionVM.changingSubscriptionIDs,
                         onSelect: { channel in
                             channelDestination = ChannelDestination(channelId: channel.id)

@@ -61,6 +61,7 @@ final class MockInnerTubeAPI: InnerTubeAPIProtocol {
     var searchHandler: (@MainActor (String, String?) async throws -> VideoGroup)?
     var suggestionsResult: [String] = []
     var playlistVideosResult: VideoGroup = VideoGroup(title: "Playlist", videos: [])
+    var playlistVideosHandler: (@MainActor (String?) async throws -> VideoGroup)?
     var errorToThrow: Error? = nil
 
     // MARK: - Protocol conformance
@@ -199,6 +200,7 @@ final class MockInnerTubeAPI: InnerTubeAPIProtocol {
     func fetchPlaylistVideos(playlistId: String, continuationToken: String?) async throws -> VideoGroup {
         calls.append(Call(method: "fetchPlaylistVideos", args: [playlistId, continuationToken ?? "nil"]))
         if let error = errorToThrow { throw error }
+        if let playlistVideosHandler { return try await playlistVideosHandler(continuationToken) }
         return playlistVideosResult
     }
 
@@ -692,7 +694,7 @@ struct PlaylistViewModelTests {
 
         let vm = PlaylistViewModel(api: mock)
         vm.load(playlistId: "PLtest1234567")
-        await waitForTasks(until: { vm.videos.count == 2 })
+        await vm.awaitCurrentLoad()
 
         #expect(vm.videos.count == 2)
         #expect(mock.calls.contains { $0.method == "fetchPlaylistVideos" })
@@ -705,7 +707,7 @@ struct PlaylistViewModelTests {
 
         let vm = PlaylistViewModel(api: mock)
         vm.load(playlistId: "PLtest1234567")
-        await waitForTasks(until: { vm.videos.first != nil })
+        await vm.awaitCurrentLoad()
 
         #expect(vm.videos.first?.playlistId == "PLtest1234567")
     }
@@ -717,15 +719,14 @@ struct PlaylistViewModelTests {
 
         let vm = PlaylistViewModel(api: mock)
         vm.load(playlistId: "PLtest1234567")
-        await waitForTasks(until: { !vm.isLoading && vm.videos.count == 1 })
+        await vm.awaitCurrentLoad()
 
         // Refresh — should clear and re-fetch
         mock.playlistVideosResult = VideoGroup(title: "PL", videos: [makeVideo("vid_BBBBBBB")])
         vm.load(playlistId: "PLtest1234567", refresh: true)
-        await waitForTasks(until: { !vm.isLoading && vm.videos.first?.id == "vid_BBBBBBB" })
+        await vm.awaitCurrentLoad()
 
-        #expect(vm.videos.count == 1)
-        #expect(vm.videos[0].id == "vid_BBBBBBB")
+        #expect(vm.videos.map(\.id) == ["vid_BBBBBBB"])
     }
 
     @Test("loadMoreIfNeeded appends next page when on last video")
@@ -738,12 +739,13 @@ struct PlaylistViewModelTests {
 
         let vm = PlaylistViewModel(api: mock)
         vm.load(playlistId: "PLtest1234567")
-        await waitForTasks(until: { !vm.isLoading && vm.videos.count == 1 })
+        await vm.awaitCurrentLoad()
+        #expect(vm.videos.count == 1)
 
         // Set up page 2
         mock.playlistVideosResult = VideoGroup(title: "PL", videos: [makeVideo("page2_BBBBB")])
         vm.loadMoreIfNeeded(lastVideo: page1Video)
-        await waitForTasks(until: { !vm.isLoading && vm.videos.count == 2 })
+        await vm.awaitCurrentLoad()
 
         #expect(vm.videos.count == 2)
     }
@@ -755,8 +757,9 @@ struct PlaylistViewModelTests {
 
         let vm = PlaylistViewModel(api: mock)
         vm.load(playlistId: "PLtest1234567")
-        await waitForTasks(until: { !vm.isLoading && !mock.calls.isEmpty })
+        await vm.awaitCurrentLoad()
 
+        #expect(!mock.calls.isEmpty)
         #expect(!vm.isLoading)
     }
 }

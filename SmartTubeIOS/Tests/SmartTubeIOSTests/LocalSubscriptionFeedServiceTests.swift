@@ -234,6 +234,40 @@ struct LocalSubscriptionFeedServiceTests {
         #expect(api.calls.filter { $0.method == "fetchChannelVideos" }.count == 2)
     }
 
+    @Test("loadFeed reports a feed where every channel failed instead of returning it empty")
+    func loadFeedThrowsWhenEveryChannelFails() async {
+        let store = makeStore()
+        let cache = makeCache()
+        let api = MockInnerTubeAPI()
+        api.errorToThrow = APIError.httpError(503)
+        await store.follow(makeChannel(id: "UCdown1"))
+        await store.follow(makeChannel(id: "UCdown2"))
+        let service = makeService(with: [:])
+        defer { RouterURLProtocol.routes = [:] }
+
+        await #expect(throws: LocalSubscriptionFeedError.allChannelsFailed) {
+            try await service.loadFeed(store: store, cache: cache, api: api)
+        }
+        #expect(await service.fetchFeed(store: store, cache: cache, api: api).isEmpty)
+    }
+
+    @Test("loadFeed returns the channels that loaded when only some fail")
+    func loadFeedKeepsPartialFeed() async throws {
+        let store = makeStore()
+        let cache = makeCache()
+        let api = MockInnerTubeAPI()
+        api.errorToThrow = APIError.httpError(503)
+        await store.follow(makeChannel(id: "UCup"))
+        await store.follow(makeChannel(id: "UCdown"))
+        let service = makeService(with: [
+            YouTubeRSS.feedURL(for: "UCup").absoluteString: rssXML(channelId: "UCup", videoIds: ["vid-up"])
+        ])
+        defer { RouterURLProtocol.routes = [:] }
+
+        let videos = try await service.loadFeed(store: store, cache: cache, api: api)
+        #expect(videos.map(\.id) == ["vid-up"])
+    }
+
     @Test(arguments: [1, 20])
     func cancelledFeedCanRetryWithoutCachedFailureOrFallback(channelCount: Int) async {
         let channelId = "UCcancel"
