@@ -492,3 +492,12 @@ Owners below are roles for follow-up, not evidence that someone has accepted a n
 - HLS packages (`.movpkg`) cannot be exported: AVFoundation exports no HLS asset, and the package layout is private.
   Joining the cached segments into one file needs a separate decision; until then HLS variants carry no share mark
   and Playback options show no File section for them.
+
+## OQ-0028 — Fork fixes device check
+
+- Status: open; owner: playback maintainer; basis: [PLAN-0056](exec-plans/completed/fork-fixes-0056.md).
+- Covered by unit tests, iOS/tvOS builds and package tests in the iOS Simulator. NOT RUN on a device, because the
+  Simulator cannot run Picture in Picture and has no lock screen or phone calls: pause and play from the PiP window
+  (also in the last second and during a stall), lock-screen controls and Now Playing info after the Shorts player
+  stops, playback resuming after two interruptions in a row, a downloaded video resuming from its saved position,
+  and closing the player with the mini player turned off.
