@@ -64,6 +64,21 @@ struct OfflineDownloadChunk {
         self.end = end
     }
 
+    /// A range finished by a task resumed from resume data: its response describes only the last partial request,
+    /// so the file is checked against the range the original request asked for.
+    init(resumedRequest request: URLRequest, fileSize: Int64) throws {
+        guard let total = Self.totalBytes(in: request), let range = request.value(forHTTPHeaderField: "Range"),
+            range.hasPrefix("bytes=")
+        else { throw OfflineLibraryError.invalidFile }
+        let bounds = range.dropFirst("bytes=".count).split(separator: "-", omittingEmptySubsequences: false)
+        guard bounds.count == 2, let start = Int64(bounds[0]), let end = Int64(bounds[1]),
+            start >= 0, end >= start, end < total, end - start + 1 == fileSize
+        else { throw OfflineLibraryError.invalidFile }
+        self.total = total
+        self.start = start
+        self.end = end
+    }
+
     func append(_ location: URL, to destination: URL) throws {
         if start == 0 {
             try FileManager.default.moveItem(at: location, to: destination)
