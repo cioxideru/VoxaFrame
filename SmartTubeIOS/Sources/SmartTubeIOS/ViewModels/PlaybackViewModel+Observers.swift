@@ -60,16 +60,51 @@ extension PlaybackViewModel {
         // pauses the player (e.g. headphones removed, audio session interruption ends
         // without shouldResume). Without this, isPlaying stays true while the player
         // is actually silent, causing handleForeground() to re-start a ghost session.
-        rateObserver = player.observe(\.rate, options: [.new]) { [weak self] source, change in
+        let rate = player.observe(\.rate, options: [.new]) { [weak self] source, change in
             guard let self, let newRate = change.newValue else { return }
             Task { @MainActor [weak self, weak source] in
                 guard self?.player === source else { return }
                 self?.handlePlayerRateChange(newRate)
             }
         }
+        // A pause during a stall leaves the rate at 0; only the status shows it.
+        let status = player.observe(\.timeControlStatus, options: [.new]) { [weak self] source, change in
+            guard let self, let newStatus = change.newValue else { return }
+            Task { @MainActor [weak self, weak source] in
+                guard self?.player === source else { return }
+                self?.handleTimeControlStatusChange(newStatus)
+            }
+        }
+        rateObserver = PlayerTransportObservation([rate, status])
     }
 
-    func handlePlayerRateChange(_ newRate: Float) {
+    /// A pause from outside our controls while a stall recovery waits (the rate is already 0, so the rate
+    /// observer sees nothing): keep it paused instead of letting the recovery restart playback.
+    func handleTimeControlStatusChange(_ newStatus: AVPlayer.TimeControlStatus) {
+        guard player.timeControlStatus == newStatus, newStatus == .paused, player.rate == 0,
+            stallRecoveryTask != nil
+        else { return }
+        playerLog.notice("[rateObserver] paused outside our controls during stall recovery — cancelling it")
+        syncPauseFromOutside()
+    }
+
+    /// The player was paused without our transport: settle the pause as the in-app pause does.
+    func syncPauseFromOutside() {
+        settlePause()
+        voiceOver.sync()
+        #if canImport(UIKit)
+        updateNowPlayingPlayback()
+        #endif
+    }
+
+    /// A rate drop to 0 is a stall only while the player waits for data. A `.paused` player was paused on
+    /// purpose, possibly by controls outside the app (the Picture-in-Picture window, the system player).
+    nonisolated static func rateDropIsStall(_ status: AVPlayer.TimeControlStatus) -> Bool {
+        status == .waitingToPlayAtSpecifiedRate
+    }
+
+    /// `timeControlStatus` is the player's own unless a test passes one: the Simulator cannot stall a stream.
+    func handlePlayerRateChange(_ newRate: Float, timeControlStatus: AVPlayer.TimeControlStatus? = nil) {
         // KVO delivery hops to MainActor. A deliberate pause may already have
         // been followed by resume while this event was waiting to be handled.
         guard player.rate == newRate else { return }
@@ -80,6 +115,17 @@ extension PlaybackViewModel {
         {
             cancelStallRecovery()
             isPlaying = true
+            #if canImport(UIKit)
+            updateNowPlayingPlayback()
+            #endif
+        } else if newRate > 0, !isPlaying, stallRecoveryTask == nil, player.currentItem != nil, !videoEnded,
+            !isSwappingItem, !isQualityChangePending, canResumeInAudioSession
+        {
+            // Play from controls outside the app (the Picture-in-Picture window) bypasses our transport.
+            playerLog.notice("[rateObserver] playback started outside our controls — syncing isPlaying=true")
+            playbackDemand.resume()
+            isPlaying = true
+            voiceOver.sync()
             #if canImport(UIKit)
             updateNowPlayingPlayback()
             #endif
@@ -99,8 +145,17 @@ extension PlaybackViewModel {
         let nearEnd = self.duration > 0 && self.currentTime >= self.duration - 1.0
         let playerWentSilent =
             newRate == 0 && self.isPlaying && !self.isSwappingItem && !self.isHandlingAudioInterruption
-            && !nearEnd
-        if playerWentSilent {
+        // A player without an item was torn down by us (load, stop), not paused from outside.
+        if playerWentSilent, player.currentItem != nil,
+            !Self.rateDropIsStall(timeControlStatus ?? player.timeControlStatus)
+        {
+            // A pause from outside our controls, in the last second too: keep it, don't seek back and restart.
+            // A natural end lands here as well; the end notification still runs handlePlaybackEnd().
+            playerLog.notice("[rateObserver] paused outside our controls — syncing isPlaying=false")
+            syncPauseFromOutside()
+            return
+        }
+        if playerWentSilent, !nearEnd {
             self.isPlaying = false
             playerLog.notice("[rateObserver] player.rate→0 while isPlaying=true — syncing isPlaying=false")
             let stalledItem = self.player.currentItem
@@ -164,6 +219,8 @@ extension PlaybackViewModel {
         let videoId = currentVideo?.id
         let expectedIsPlaying = isPlaying
         stallRecoveryTask?.cancel()
+        stallRecoveryGeneration += 1
+        let generation = stallRecoveryGeneration
         stallRecoveryTask = Task { @MainActor [weak self, weak item] in
             try? await Task.sleep(nanoseconds: PlaybackTuning.stallRecoveryDelayNanoseconds)
             guard let self, !Task.isCancelled, let item,
@@ -179,16 +236,24 @@ extension PlaybackViewModel {
                 toleranceAfter: CMTime(seconds: 1, preferredTimescale: 600)
             ) { [weak self, weak item] _ in
                 Task { @MainActor [weak self, weak item] in
-                    guard let self, let item, self.player.currentItem === item,
-                        self.isPlaying == expectedIsPlaying, self.player.rate == 0,
-                        self.canResumeInAudioSession
-                    else { return }
-                    self.player.rate = Float(self.settings.playbackSpeed)
-                    self.isPlaying = true
-                    playerLog.notice("[\(trigger)] recovery#\(recoveryCount): rate restored, isPlaying=true")
+                    self?.completeStallRecoverySeek(
+                        generation: generation, item: item, expectedIsPlaying: expectedIsPlaying,
+                        recoveryCount: recoveryCount, trigger: trigger)
                 }
             }
         }
+    }
+
+    /// Restores the rate after a recovery seek, unless that recovery was cancelled or replaced meanwhile.
+    func completeStallRecoverySeek(
+        generation: Int, item: AVPlayerItem?, expectedIsPlaying: Bool, recoveryCount: Int, trigger: String
+    ) {
+        guard generation == stallRecoveryGeneration, let item, player.currentItem === item,
+            isPlaying == expectedIsPlaying, player.rate == 0, canResumeInAudioSession
+        else { return }
+        player.rate = Float(settings.playbackSpeed)
+        isPlaying = true
+        playerLog.notice("[\(trigger)] recovery#\(recoveryCount): rate restored, isPlaying=true")
     }
 
     /// Counts one stall on `item`. A stall on a different item, or after the rapid-stall
@@ -223,6 +288,7 @@ extension PlaybackViewModel {
     func cancelStallRecovery() {
         stallRecoveryTask?.cancel()
         stallRecoveryTask = nil
+        stallRecoveryGeneration += 1
     }
 
     /// The audio output went away (e.g. headphones unplugged) and AVPlayer paused itself.
@@ -251,4 +317,13 @@ extension PlaybackViewModel {
         }
     }
     #endif
+}
+
+/// Several KVO observations of one player that share a lifecycle.
+final class PlayerTransportObservation {
+    private let observations: [NSKeyValueObservation]
+
+    init(_ observations: [NSKeyValueObservation]) { self.observations = observations }
+
+    func invalidate() { observations.forEach { $0.invalidate() } }
 }

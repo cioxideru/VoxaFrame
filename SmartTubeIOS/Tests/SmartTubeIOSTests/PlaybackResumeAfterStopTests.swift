@@ -68,7 +68,7 @@ struct PlaybackResumeAfterStopTests {
         #expect(vm.stallRecoveryTask == nil)
 
         vm.player.pause()
-        vm.handlePlayerRateChange(0)
+        vm.handlePlayerRateChange(0, timeControlStatus: .waitingToPlayAtSpecifiedRate)
         #expect(!vm.isPlaying)
         #expect(vm.stallCount == 1)
     }
