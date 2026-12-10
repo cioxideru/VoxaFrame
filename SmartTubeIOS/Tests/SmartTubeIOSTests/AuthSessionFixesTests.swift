@@ -22,7 +22,7 @@ private func reply(_ status: Int, _ body: String) -> (Data, URLResponse) {
 /// An AuthService with its own Keychain service, channel state and notification center, whose
 /// requests go to `send` instead of the network.
 @MainActor
-private func makeAuth(
+private func makeAuthService(
     _ send: @escaping @Sendable (URLRequest) async throws -> (Data, URLResponse)
 ) -> AuthService {
     let auth = AuthService(
@@ -75,7 +75,7 @@ struct AuthLateReplyTests {
     @Test("A token refresh that finishes after sign-out does not sign back in")
     func lateRefreshAfterSignOut() async {
         let held = HeldRequest()
-        let auth = makeAuth(held.send)
+        let auth = makeAuthService(held.send)
         signedIn(auth)
         let generation = auth.sessionGeneration
         let refresh = Task {
@@ -94,7 +94,7 @@ struct AuthLateReplyTests {
     @Test("A late permanent refresh failure from an old session does not sign the new session out")
     func lateInvalidGrantKeepsNewSession() async {
         let held = HeldRequest()
-        let auth = makeAuth(held.send)
+        let auth = makeAuthService(held.send)
         signedIn(auth)
         let generation = auth.sessionGeneration
         let refresh = Task {
@@ -115,7 +115,7 @@ struct AuthLateReplyTests {
     @Test("A device-code exchange that finishes after sign-out does not sign in")
     func lateDeviceCodeExchange() async {
         let held = HeldRequest()
-        let auth = makeAuth(held.send)
+        let auth = makeAuthService(held.send)
         let exchange = Task { try await auth.exchangeDeviceCode(deviceCode: "code", creds: testCreds) }
 
         await held.waitForRequest()
@@ -131,7 +131,7 @@ struct AuthLateReplyTests {
     @Test("An accounts_list reply after sign-out leaves no account name or channels")
     func lateUserInfo() async {
         let held = HeldRequest()
-        let auth = makeAuth(held.send)
+        let auth = makeAuthService(held.send)
         signedIn(auth)
         auth.tokenExpiry = Date().addingTimeInterval(3600)
         let fetch = Task { try await auth.fetchUserInfo() }
@@ -194,7 +194,7 @@ struct MergeSessionCookieTests {
 
     private func makeCookieAuth() -> Fixture {
         let held = HeldCookies()
-        let auth = makeAuth { _ in throw URLError(.notConnectedToInternet) }
+        let auth = makeAuthService { _ in throw URLError(.notConnectedToInternet) }
         auth.loadCookies = held.load
         let store = URLSessionConfiguration.ephemeral.httpCookieStorage ?? HTTPCookieStorage()
         auth.cookieStorage = store
@@ -232,6 +232,127 @@ struct MergeSessionCookieTests {
         await exchange.value
 
         #expect(store.cookies?.map(\.value) == ["current-sapisid"])
+        #expect(auth.sapisid == "current-sapisid")
+    }
+}
+
+/// Holds one HTTP response until the test releases it with the SAPISID value to set, and records
+/// the cookie store of the session the production loader created.
+private final class SetCookieGate: Sendable {
+    let sessionJar = Mutex<HTTPCookieStorage?>(nil)
+    let arrived: AsyncStream<Void>
+    let arrivedContinuation: AsyncStream<Void>.Continuation
+    let values: AsyncStream<String>
+    let valueContinuation: AsyncStream<String>.Continuation
+
+    init() {
+        (arrived, arrivedContinuation) = AsyncStream.makeStream()
+        (values, valueContinuation) = AsyncStream.makeStream()
+    }
+
+    func waitForRequest() async {
+        for await _ in arrived { return }
+    }
+}
+
+/// Answers every request with `Set-Cookie: SAPISID=…` once the current gate is released. URLSession
+/// applies `Set-Cookie` only in its own HTTP stack, never for a custom protocol, so the stub does
+/// that step itself: it stores the cookie in the loading session's cookie store, as the real
+/// redirect chain would. Only the serialized suite below installs a gate, one test at a time.
+private final class HeldSetCookieProtocol: URLProtocol, @unchecked Sendable {
+    static let gate = Mutex<SetCookieGate?>(nil)
+
+    override static func canInit(with request: URLRequest) -> Bool { true }
+    override static func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+
+    override func startLoading() {
+        guard let gate = Self.gate.withLock({ $0 }), let url = request.url else { return }
+        Task { @Sendable [self, gate, url] in
+            gate.arrivedContinuation.yield()
+            var value: String?
+            for await released in gate.values {
+                value = released
+                break
+            }
+            let headers = ["Set-Cookie": "SAPISID=\(value ?? ""); Domain=.youtube.com; Path=/; Secure"]
+            if let jar = gate.sessionJar.withLock({ $0 }) {
+                jar.setCookies(
+                    HTTPCookie.cookies(withResponseHeaderFields: headers, for: url), for: url, mainDocumentURL: nil)
+            }
+            guard
+                let response = HTTPURLResponse(
+                    url: url, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: headers)
+            else { return }
+            client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+            client?.urlProtocol(self, didLoad: Data())
+            client?.urlProtocolDidFinishLoading(self)
+        }
+    }
+
+    override func stopLoading() {}
+}
+
+@MainActor
+@Suite("MergeSession through the production cookie loader (PLAN-0056)", .serialized)
+struct MergeSessionLoaderTests {
+
+    private let mergeURL = URL(string: "https://www.youtube.com/merge-session-test")
+
+    /// A signed-in service that loads MergeSession with the production loader over the stub
+    /// protocol, with a private store standing in for the shared one.
+    private func makeAuth(gate: SetCookieGate) -> (auth: AuthService, store: HTTPCookieStorage) {
+        HeldSetCookieProtocol.gate.withLock { $0 = gate }
+        let auth = makeAuthService { _ in throw URLError(.notConnectedToInternet) }
+        auth.loadCookies = AuthService.isolatedCookieLoader { config in
+            gate.sessionJar.withLock { $0 = config.httpCookieStorage }
+            config.protocolClasses = [HeldSetCookieProtocol.self]
+        }
+        let store = URLSessionConfiguration.ephemeral.httpCookieStorage ?? HTTPCookieStorage()
+        auth.cookieStorage = store
+        auth.accessToken = "token"
+        auth.isSignedIn = true
+        return (auth, store)
+    }
+
+    @Test("A Set-Cookie response released after sign-out leaves the cookie store unchanged")
+    func lateSetCookieIsDropped() async throws {
+        let gate = SetCookieGate()
+        let (auth, store) = makeAuth(gate: gate)
+        let url = try #require(mergeURL)
+        let generation = auth.sessionGeneration
+        let exchange = Task { await auth.adoptMergeSession(url, session: generation) }
+
+        await gate.waitForRequest()
+        auth.clearSession()
+        gate.valueContinuation.yield("late-sapisid")
+        await exchange.value
+        HeldSetCookieProtocol.gate.withLock { $0 = nil }
+
+        // The response did set the cookie, in the loader's private store, not the shared one.
+        let jar = try #require(gate.sessionJar.withLock { $0 })
+        #expect(jar !== HTTPCookieStorage.shared)
+        #expect(jar.cookies?.map(\.value) == ["late-sapisid"])
+        #expect(store.cookies?.isEmpty ?? true)
+        #expect(HTTPCookieStorage.shared.cookies?.contains { $0.value == "late-sapisid" } != true)
+        #expect(auth.sapisid == nil)
+    }
+
+    @Test("A Set-Cookie response for the current session reaches the cookie store")
+    func currentSetCookieIsAdopted() async throws {
+        let gate = SetCookieGate()
+        let (auth, store) = makeAuth(gate: gate)
+        let url = try #require(mergeURL)
+        let exchange = Task { await auth.adoptMergeSession(url, session: auth.sessionGeneration) }
+
+        await gate.waitForRequest()
+        gate.valueContinuation.yield("current-sapisid")
+        await exchange.value
+        HeldSetCookieProtocol.gate.withLock { $0 = nil }
+
+        let jar = try #require(gate.sessionJar.withLock { $0 })
+        #expect(jar !== HTTPCookieStorage.shared)
+        #expect(store.cookies?.map(\.value) == ["current-sapisid"])
+        #expect(HTTPCookieStorage.shared.cookies?.contains { $0.value == "current-sapisid" } != true)
         #expect(auth.sapisid == "current-sapisid")
     }
 }
@@ -275,7 +396,7 @@ struct DeviceCodePollingTests {
             (428, #"{"error":"authorization_pending"}"#),
             (403, #"{"error":"access_denied"}"#),
         ])
-        let auth = makeAuth(script.send)
+        let auth = makeAuthService(script.send)
 
         await poll(auth)
 
@@ -287,7 +408,7 @@ struct DeviceCodePollingTests {
     @Test("A definitive OAuth error stops at once", arguments: ["expired_token", "invalid_client"])
     func definitiveErrorStops(oauthError: String) async {
         let script = ScriptedReplies([(400, #"{"error":"\#(oauthError)"}"#), (503, "")])
-        let auth = makeAuth(script.send)
+        let auth = makeAuthService(script.send)
 
         await poll(auth)
 
@@ -298,7 +419,7 @@ struct DeviceCodePollingTests {
     @Test("Polling stops when the device code has expired, without another request")
     func stopsAtExpiry() async {
         let script = ScriptedReplies([(503, "")])
-        let auth = makeAuth(script.send)
+        let auth = makeAuthService(script.send)
 
         await poll(auth, expiresAt: Date().addingTimeInterval(-1))
 
@@ -314,7 +435,7 @@ struct DeviceCodePollingTests {
         #expect(AuthService.pollStep(after: URLError(.timedOut), interval: 10) == .retry(interval: 10))
         #expect(AuthService.pollStep(after: AuthError.cancelled, interval: 10) == .stop)
 
-        let auth = makeAuth(ScriptedReplies([(429, "Too Many Requests")]).send)
+        let auth = makeAuthService(ScriptedReplies([(429, "Too Many Requests")]).send)
         await #expect(throws: AuthError.slowDown) {
             try await auth.exchangeDeviceCode(deviceCode: "code", creds: testCreds)
         }

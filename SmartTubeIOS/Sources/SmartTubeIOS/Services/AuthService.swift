@@ -118,14 +118,22 @@ public final class AuthService {
     var cookieStorage: HTTPCookieStorage = .shared
     /// Loads a cookie-setting URL (MergeSession) in a private cookie store and returns what it set,
     /// so nothing reaches `cookieStorage` before the session check. Tests replace it with a fake.
-    var loadCookies: @Sendable (URL) async throws -> [HTTPCookie] = { url in
-        // An ephemeral configuration brings its own in-memory cookie store.
-        let config = URLSessionConfiguration.ephemeral
-        config.httpCookieStorage?.cookieAcceptPolicy = .always
-        let session = URLSession(configuration: config)
-        defer { session.finishTasksAndInvalidate() }
-        _ = try await session.data(from: url)
-        return session.configuration.httpCookieStorage?.cookies ?? []
+    var loadCookies: @Sendable (URL) async throws -> [HTTPCookie] = AuthService.isolatedCookieLoader()
+
+    /// The production `loadCookies`: an ephemeral session with its own in-memory cookie store.
+    /// `configure` lets tests add a stub `URLProtocol`.
+    nonisolated static func isolatedCookieLoader(
+        configure: @escaping @Sendable (URLSessionConfiguration) -> Void = { _ in }
+    ) -> @Sendable (URL) async throws -> [HTTPCookie] {
+        { url in
+            let config = URLSessionConfiguration.ephemeral
+            config.httpCookieStorage?.cookieAcceptPolicy = .always
+            configure(config)
+            let session = URLSession(configuration: config)
+            defer { session.finishTasksAndInvalidate() }
+            _ = try await session.data(from: url)
+            return session.configuration.httpCookieStorage?.cookies ?? []
+        }
     }
 
     // MARK: - Static endpoint URLs (known-valid literals)
