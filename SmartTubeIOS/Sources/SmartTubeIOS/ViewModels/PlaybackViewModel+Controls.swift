@@ -105,21 +105,28 @@ extension PlaybackViewModel {
     /// `showControls()` themselves after this.
     public func seek(to time: TimeInterval) {
         guard let item = player.currentItem else { return }
-        pendingSeek = PendingSeek(item: item, target: time)
+        seekGeneration += 1
+        let generation = seekGeneration
+        pendingSeek = PendingSeek(item: item, target: time, generation: generation)
         player.seek(
             to: CMTime(seconds: time, preferredTimescale: 600),
             toleranceBefore: .zero,
             toleranceAfter: .zero
         ) { [weak self, weak item] finished in
             Task { @MainActor [weak self, weak item] in
-                guard let self else { return }
-                // A newer seek owns the pending target; only the latest one clears it.
-                if self.pendingSeek?.item === item, self.pendingSeek?.target == time { self.pendingSeek = nil }
-                guard finished, let item, self.player.currentItem === item else { return }
-                self.currentTime = time
-                self.refreshBufferedSpan()
+                self?.completeSeek(generation: generation, item: item, time: time, finished: finished)
             }
         }
+    }
+
+    /// Only the latest `seek(to:)` clears the pending target and moves `currentTime`: an older one's
+    /// completion can arrive after a newer seek to the same target was issued.
+    func completeSeek(generation: Int, item: AVPlayerItem?, time: TimeInterval, finished: Bool) {
+        guard generation == seekGeneration else { return }
+        pendingSeek = nil
+        guard finished, let item, player.currentItem === item else { return }
+        currentTime = time
+        refreshBufferedSpan()
     }
 
     /// Rapid presses add up: while a seek is in flight the next one starts from its target, not from the
@@ -167,4 +174,6 @@ extension PlaybackViewModel {
 struct PendingSeek {
     weak var item: AVPlayerItem?
     let target: TimeInterval
+    /// `PlaybackViewModel.seekGeneration` when the seek was issued.
+    let generation: Int
 }

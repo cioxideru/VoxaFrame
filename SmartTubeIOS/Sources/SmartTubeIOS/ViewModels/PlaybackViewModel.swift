@@ -430,6 +430,8 @@ public final class PlaybackViewModel {
     var lastCommitScrubTime: Date = .distantPast
     /// The latest `seek(to:)` that has not completed yet, so rapid relative seeks add up.
     @ObservationIgnored var pendingSeek: PendingSeek?
+    /// Counts `seek(to:)` calls; a completion whose generation is older belongs to a superseded seek.
+    @ObservationIgnored var seekGeneration = 0
     /// Debounce task for preview seeks while dragging the slider.
     /// Fires a seek after the thumb has been held still for 300 ms.
     var seekDebounceTask: Task<Void, Never>?
