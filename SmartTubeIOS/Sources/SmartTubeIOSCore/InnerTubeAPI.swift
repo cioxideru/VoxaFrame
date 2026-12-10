@@ -322,7 +322,9 @@ public actor InnerTubeAPI {
         let msg = token != nil ? "token(\(token!.prefix(8))…)" : "nil"
         tubeLog.notice("setAuthToken: \(msg, privacy: .public)")
         if authToken == nil, token != nil { signInSession += 1 }
+        let signedInChanged = (authToken == nil) != (token == nil)
         self.authToken = token
+        if signedInChanged { NotificationCenter.default.post(name: .innerTubeAuthDidChange, object: nil) }
     }
 
     /// Sets the YouTube.com SAPISID cookie value extracted via the OAuthLogin/MergeSession

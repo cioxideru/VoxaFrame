@@ -9,6 +9,8 @@ struct OfflineSource: Sendable {
     let url: URL
     let userAgent: String
     var hlsVariantURL: URL?
+    /// The transfer must not use an expensive (cellular, hotspot) or constrained (Low Data Mode) network.
+    var wifiOnly = false
 }
 
 struct OfflineResolutionDeferred: Error { let delay: TimeInterval }

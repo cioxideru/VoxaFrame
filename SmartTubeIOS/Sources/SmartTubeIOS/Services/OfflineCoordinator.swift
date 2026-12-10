@@ -47,6 +47,8 @@ public final class OfflineCoordinator {
     @ObservationIgnored private let demand: PlaybackDemandCoordinator
     @ObservationIgnored let now: @Sendable () -> Date
     @ObservationIgnored let freeSpace: @Sendable (URL) -> Int64?
+    /// Decides when Wi-Fi-only jobs may start; a path change pumps the queue again.
+    @ObservationIgnored let connectivity: any ConnectivityMonitoring
     let sponsor = OfflineSponsorState()
     @ObservationIgnored private let waitUntil: @Sendable (Date) async throws -> Void
     @ObservationIgnored private var wakeTask: Task<Void, Never>?
@@ -80,9 +82,11 @@ public final class OfflineCoordinator {
         validate: @escaping @Sendable (URL, OfflineTrack, Bool) async throws -> Void = {
             try await OfflineMedia.validate($0, track: $1, systemPackage: $2)
         },
-        freeSpace: @escaping @Sendable (URL) -> Int64? = OfflineSizes.freeBytes(at:)
+        freeSpace: @escaping @Sendable (URL) -> Int64? = OfflineSizes.freeBytes(at:),
+        connectivity: any ConnectivityMonitoring = NetworkConnectivity.shared
     ) {
         self.freeSpace = freeSpace
+        self.connectivity = connectivity
         self.store = store
         self.transport = transport
         self.resolver = resolver
@@ -103,9 +107,6 @@ public final class OfflineCoordinator {
         configureSponsor(settings: settings)
         WatchLaterAutoDownloader.shared.configure(source: InnerTubeWatchLaterSource(api: api)) { settings.settings }
         start()
-    }
-    public func setForeground(_ foreground: Bool) {
-        transport.setForeground(foreground)
     }
     public func start() {
         guard startup == nil else { return }
@@ -139,6 +140,7 @@ public final class OfflineCoordinator {
                         pump()
                     }
                 }
+                observeNetwork()
                 ready = true
                 pump()
             } catch {
@@ -146,10 +148,6 @@ public final class OfflineCoordinator {
                 startup = nil
             }
         }
-    }
-    func apply(_ next: OfflineSnapshot) {
-        guard next.revision >= snapshot.revision else { return }
-        accept(next)
     }
     func blockPersistence(_ failure: Error) {
         let failureInfo = failure as NSError
@@ -269,8 +267,9 @@ public final class OfflineCoordinator {
         // A paused transfer gives up its slot; resuming it may briefly exceed the limit.
         let paused = Set(snapshot.jobs.filter(\.isPaused).map(\.attempt))
         var active = activeIDs.subtracting(paused).union(resolverTasks.keys)
-        for job in snapshot.jobs
-        where job.state == .queued && !job.isPaused && (job.nextResolutionAt ?? .distantPast) <= now() {
+        // Wi-Fi-only jobs wait in the queue on mobile data; resolving them early would leave signed URLs to expire.
+        let unmetered = OfflineNetworkPolicy.allows(connectivity.current, wifiOnly: true)
+        for job in snapshot.jobs where isStartable(job, unmetered: unmetered) {
             guard active.count < maximumConcurrentDownloads else { break }
             guard !active.contains(job.attempt), let entry = snapshot.entries.first(where: { $0.id == job.videoID })
             else { continue }
@@ -295,7 +294,8 @@ public final class OfflineCoordinator {
                 apply(try await store.update(attempt: job.attempt, state: .queued))
                 return
             }
-            let source = try await resolver.resolve(video: entry.video, track: job.track, attempt: job.attempt)
+            var source = try await resolver.resolve(video: entry.video, track: job.track, attempt: job.attempt)
+            source.wifiOnly = job.wifiOnly == true
             try Task.checkCancellation()
             guard snapshot.jobs.contains(where: { $0.attempt == job.attempt && $0.state == .resolving }) else {
                 return
@@ -315,7 +315,9 @@ public final class OfflineCoordinator {
                 guard let audio = catalog.first(where: { $0.track.kind == .audio }) else {
                     throw OfflineLibraryError.missingAudio
                 }
-                apply(try await store.enqueue(video: entry.video, tracks: [audio.track], batch: job.batch))
+                apply(
+                    try await store.enqueue(
+                        video: entry.video, tracks: [audio.track], batch: job.batch, wifiOnly: job.wifiOnly == true))
                 try Task.checkCancellation()
             }
             apply(try await store.update(attempt: job.attempt, state: .downloading, track: source.track))
@@ -436,13 +438,16 @@ public final class OfflineCoordinator {
 extension OfflineCoordinator {
     /// Queues several videos in one library write and one batch (one notification when all finish). Returns false
     /// when the library is not ready or storage failed; videos already saved or being removed are left out.
-    @discardableResult func enqueue(_ items: [OfflineBatchItem], playlist: OfflinePlaylist? = nil) async -> Bool {
+    /// `wifiOnly` jobs start only on an unmetered network and their transfers never use mobile data.
+    @discardableResult func enqueue(
+        _ items: [OfflineBatchItem], playlist: OfflinePlaylist? = nil, wifiOnly: Bool = false
+    ) async -> Bool {
         guard !items.isEmpty else { return true }
         start()
         await startup?.value
         guard ready, !persistenceBlocked else { return false }
         do {
-            apply(try await store.enqueue(items: items, playlist: playlist))
+            apply(try await store.enqueue(items: items, playlist: playlist, wifiOnly: wifiOnly))
             error = nil
             pump()
             await notifications.requestPermission()
@@ -522,6 +527,27 @@ extension OfflineCoordinator {
 }
 
 extension OfflineCoordinator {
+    public func setForeground(_ foreground: Bool) {
+        transport.setForeground(foreground)
+    }
+    func apply(_ next: OfflineSnapshot) {
+        guard next.revision >= snapshot.revision else { return }
+        accept(next)
+    }
+    /// A path change can let waiting Wi-Fi-only jobs start.
+    fileprivate func observeNetwork() {
+        Task { [weak self, connectivity] in
+            for await _ in connectivity.paths() {
+                guard let self, !Task.isCancelled else { return }
+                pump()
+            }
+        }
+    }
+    /// Queued, not paused, due, and on an unmetered network when it is Wi-Fi only.
+    fileprivate func isStartable(_ job: OfflineJob, unmetered: Bool) -> Bool {
+        job.state == .queued && !job.isPaused && (job.nextResolutionAt ?? .distantPast) <= now()
+            && (job.wifiOnly != true || unmetered)
+    }
     fileprivate func accept(_ next: OfflineSnapshot) {
         snapshot = next
         savedIDs.update(next.entries)

@@ -104,6 +104,9 @@ public struct OfflineJob: Codable, Sendable, Identifiable {
     /// A paused job lost its partial data with its system task (an HLS package, or a direct file before its first
     /// complete range); resuming starts over. Cleared by the next progress, a retry or a resume.
     public var restartsFromBeginning: Bool?
+    /// Fetched only on a network that is neither expensive nor constrained (the opt-in Watch Later auto-download).
+    /// Absent in manifests written before it existed and for downloads the person started.
+    public var wifiOnly: Bool?
 }
 public struct OfflineRemoval: Codable, Sendable {
     public let videoID: String?
@@ -195,11 +198,13 @@ public actor OfflineLibraryStore {
         return next
     }
     @discardableResult public func enqueue(
-        video: Video, tracks: [OfflineTrack], batch: UUID = UUID()
+        video: Video, tracks: [OfflineTrack], batch: UUID = UUID(), wifiOnly: Bool = false
     ) throws -> OfflineSnapshot {
         var next = try snapshot()
         guard !Self.isBeingRemoved(video.id, in: next) else { throw OfflineLibraryError.unavailable }
-        Self.insert(video: video, tracks: tracks, batch: batch, playlist: nil, into: &next)
+        Self.insert(
+            OfflineBatchItem(video: video, tracks: tracks), batch: batch, playlist: nil, wifiOnly: wifiOnly, into: &next
+        )
         return try commit(next)
     }
     /// No-op when the video was removed meanwhile.
@@ -562,7 +567,7 @@ extension OfflineLibraryStore {
     /// Queues many videos in one manifest write, under one batch. Videos being removed, and videos that already
     /// have a saved picture, are left out; the other dedup rules are the single enqueue's.
     @discardableResult public func enqueue(
-        items: [OfflineBatchItem], playlist: OfflinePlaylist?, batch: UUID = UUID()
+        items: [OfflineBatchItem], playlist: OfflinePlaylist?, wifiOnly: Bool = false, batch: UUID = UUID()
     ) throws -> OfflineSnapshot {
         var next = try snapshot()
         var changed = false
@@ -571,7 +576,7 @@ extension OfflineLibraryStore {
                 [.video, .hls].contains($0.track.kind)
             }
             guard picture != true else { continue }
-            Self.insert(video: item.video, tracks: item.tracks, batch: batch, playlist: playlist, into: &next)
+            Self.insert(item, batch: batch, playlist: playlist, wifiOnly: wifiOnly, into: &next)
             changed = true
         }
         return changed ? try commit(next) : next
@@ -580,8 +585,10 @@ extension OfflineLibraryStore {
         (snapshot.pendingRemovals ?? []).contains { $0.videoID == nil || $0.videoID == videoID }
     }
     private static func insert(
-        video: Video, tracks: [OfflineTrack], batch: UUID, playlist: OfflinePlaylist?, into next: inout OfflineSnapshot
+        _ item: OfflineBatchItem, batch: UUID, playlist: OfflinePlaylist?, wifiOnly: Bool,
+        into next: inout OfflineSnapshot
     ) {
+        let video = item.video
         if let index = next.entries.firstIndex(where: { $0.id == video.id }) {
             if next.entries[index].playlist == nil { next.entries[index].playlist = playlist }
         } else {
@@ -590,7 +597,7 @@ extension OfflineLibraryStore {
                 thumbnailURL: video.thumbnailURL, duration: video.duration)
             next.entries.append(OfflineEntry(video: metadata, playlist: playlist))
         }
-        for track in tracks {
+        for track in item.tracks {
             guard
                 !next.jobs.contains(where: {
                     $0.videoID == video.id
@@ -599,10 +606,10 @@ extension OfflineLibraryStore {
                         && [.queued, .resolving, .downloading].contains($0.state)
                 })
             else { continue }
-            next.jobs.append(
-                OfflineJob(
-                    id: UUID(), batch: batch, attempt: UUID(), videoID: video.id,
-                    track: track, state: .queued, progress: 0))
+            var job = OfflineJob(
+                id: UUID(), batch: batch, attempt: UUID(), videoID: video.id, track: track, state: .queued, progress: 0)
+            job.wifiOnly = wifiOnly ? true : nil
+            next.jobs.append(job)
         }
     }
 }

@@ -116,8 +116,7 @@ final class OfflineDownloadTransport: NSObject, OfflineTransporting, URLSessionD
             throw Self.unavailable("HLS downloads need iOS track=\(source.track.id)")
             #endif
         } else {
-            var request = URLRequest(url: source.url)
-            request.setValue(source.userAgent, forHTTPHeaderField: "User-Agent")
+            let request = Self.initialRequest(for: source)
             let prepared = completionLock.withLock { continuing(request, attempt: attempt, bounded: allowsChunking) }
             let resumeURL = Self.resumeDataURL(attempt, in: directory)
             let resumeData = try? Data(contentsOf: resumeURL)
@@ -141,9 +140,33 @@ final class OfflineDownloadTransport: NSObject, OfflineTransporting, URLSessionD
         }
     }
 
+    /// The first request of a direct file. Continued ranges, fallbacks and resume data are made from it, so they
+    /// keep its network limits: a Wi-Fi-only transfer waits instead of using mobile data or Low Data Mode.
+    static func initialRequest(for source: OfflineSource) -> URLRequest {
+        var request = URLRequest(url: source.url)
+        request.setValue(source.userAgent, forHTTPHeaderField: "User-Agent")
+        if source.wifiOnly {
+            request.allowsCellularAccess = false
+            request.allowsExpensiveNetworkAccess = false
+            request.allowsConstrainedNetworkAccess = false
+        }
+        return request
+    }
+
+    /// Options of the HLS asset, with the same network limits as `initialRequest(for:)`.
+    static func assetOptions(for source: OfflineSource) -> [String: any Sendable] {
+        var options: [String: any Sendable] = ["AVURLAssetHTTPUserAgentKey": source.userAgent]
+        if source.wifiOnly {
+            options[AVURLAssetAllowsCellularAccessKey] = false
+            options[AVURLAssetAllowsExpensiveNetworkAccessKey] = false
+            options[AVURLAssetAllowsConstrainedNetworkAccessKey] = false
+        }
+        return options
+    }
+
     #if os(iOS)
     private static func hlsConfiguration(_ source: OfflineSource) async throws -> AVAssetDownloadConfiguration {
-        let asset = AVURLAsset(url: source.url, options: ["AVURLAssetHTTPUserAgentKey": source.userAgent])
+        let asset = AVURLAsset(url: source.url, options: assetOptions(for: source))
         let variants = try await asset.load(.variants)
         let audible = try await asset.loadMediaSelectionGroup(for: .audible)
         let legible = try await asset.loadMediaSelectionGroup(for: .legible)

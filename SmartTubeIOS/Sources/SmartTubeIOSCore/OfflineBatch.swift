@@ -135,3 +135,14 @@ public enum OfflineBatch {
         return taken
     }
 }
+
+/// Which network a download may use.
+public enum OfflineNetworkPolicy {
+    /// A Wi-Fi-only transfer needs a satisfied path that is neither expensive (cellular, hotspot) nor constrained
+    /// (Low Data Mode). An unknown path counts as metered for Wi-Fi-only: a guess must not spend mobile data.
+    public static func allows(_ path: ConnectivityPath?, wifiOnly: Bool) -> Bool {
+        guard let path else { return !wifiOnly }
+        guard path.isSatisfied else { return false }
+        return !wifiOnly || (!path.isExpensive && !path.isConstrained)
+    }
+}

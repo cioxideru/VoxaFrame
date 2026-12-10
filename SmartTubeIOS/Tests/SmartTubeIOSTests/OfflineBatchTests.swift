@@ -1,3 +1,4 @@
+import AVFoundation
 import Foundation
 import Testing
 
@@ -206,6 +207,81 @@ struct OfflineBatchEnqueueTests {
         #expect(await coordinator.enqueue([], playlist: playlist))
         coordinator.remove(videoIDs: ["a", "b", "c"])
         #expect(await wait { coordinator.snapshot.entries.isEmpty && coordinator.snapshot.pendingRemovals == nil })
+    }
+}
+
+@Suite("Wi-Fi-only downloads", .serialized)
+@MainActor
+struct OfflineWiFiOnlyTests {
+    private func wait(_ predicate: @MainActor () -> Bool) async -> Bool {
+        let deadline = ContinuousClock.now.advanced(by: .seconds(3))
+        while !predicate(), ContinuousClock.now < deadline { await Task.yield() }
+        return predicate()
+    }
+
+    @Test func wifiOnlyJobsWaitOnMobileDataAndStartWithoutIt() async throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let transport = OfflineFakeTransport()
+        defer { transport.continuation.finish() }
+        let network = NetworkConnectivity()
+        network.publish(ConnectivityPath(isSatisfied: true, isExpensive: true))
+        let coordinator = OfflineCoordinator(
+            store: OfflineLibraryStore(directory: folder), transport: transport, resolver: OfflineFakeResolver(),
+            notifications: OfflineFakeNotifications(),
+            demand: PlaybackDemandCoordinator(waitForRecovery: {}, waitForBudget: {}), validate: { _, _, _ in },
+            connectivity: network)
+        #expect(
+            await coordinator.enqueue(
+                [OfflineBatchItem(video: video("auto"), tracks: [.automatic])], playlist: nil, wifiOnly: true))
+        #expect(await coordinator.enqueue([OfflineBatchItem(video: video("manual"), tracks: [.automatic])]))
+        let auto = try #require(coordinator.snapshot.jobs.first { $0.videoID == "auto" })
+        let manual = try #require(coordinator.snapshot.jobs.first { $0.videoID == "manual" })
+        #expect(auto.wifiOnly == true)
+        #expect(manual.wifiOnly == nil)
+        // On mobile data only the person's own download starts.
+        #expect(await wait { transport.startOrder.contains(manual.attempt) })
+        #expect(!transport.startOrder.contains(auto.attempt))
+        #expect(coordinator.snapshot.jobs.first { $0.id == auto.id }?.state == .queued)
+        // Wi-Fi comes back: the job starts, and its transfer is told to stay off mobile data.
+        network.publish(ConnectivityPath(isSatisfied: true))
+        #expect(await wait { transport.startOrder.contains(auto.attempt) })
+        #expect(transport.wifiOnlyStarts == [auto.attempt])
+    }
+
+    @Test func transfersOfWiFiOnlySourcesRefuseMeteredNetworks() throws {
+        let url = try #require(URL(string: "https://example.invalid/media"))
+        var source = OfflineSource(track: .automatic, url: url, userAgent: "Agent")
+        let open = OfflineDownloadTransport.initialRequest(for: source)
+        #expect(open.allowsCellularAccess && open.allowsExpensiveNetworkAccess && open.allowsConstrainedNetworkAccess)
+        #expect(OfflineDownloadTransport.assetOptions(for: source).count == 1)
+        source.wifiOnly = true
+        let request = OfflineDownloadTransport.initialRequest(for: source)
+        #expect(request.value(forHTTPHeaderField: "User-Agent") == "Agent")
+        #expect(!request.allowsCellularAccess)
+        #expect(!request.allowsExpensiveNetworkAccess)
+        #expect(!request.allowsConstrainedNetworkAccess)
+        // Continued ranges are copies of the first request and keep its limits.
+        let ranged = OfflineDownloadChunk.prepare(request)
+        #expect(!ranged.allowsCellularAccess && !ranged.allowsExpensiveNetworkAccess)
+        let options = OfflineDownloadTransport.assetOptions(for: source)
+        #expect(options[AVURLAssetAllowsCellularAccessKey] as? Bool == false)
+        #expect(options[AVURLAssetAllowsExpensiveNetworkAccessKey] as? Bool == false)
+        #expect(options[AVURLAssetAllowsConstrainedNetworkAccessKey] as? Bool == false)
+    }
+
+    @Test func aCompanionAudioJobKeepsTheWiFiOnlyLimit() async throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let store = OfflineLibraryStore(directory: folder)
+        let snapshot = try await store.enqueue(
+            video: video("v"), tracks: [OfflineTrack(id: "audio", kind: .audio, label: "A")], wifiOnly: true)
+        #expect(snapshot.jobs.allSatisfy { $0.wifiOnly == true })
+        // Retrying keeps the limit.
+        let job = try #require(snapshot.jobs.first)
+        try await store.update(attempt: job.attempt, state: .failed)
+        let retried = try await store.retry(id: job.id)
+        #expect(retried.jobs.first?.wifiOnly == true)
     }
 }
 

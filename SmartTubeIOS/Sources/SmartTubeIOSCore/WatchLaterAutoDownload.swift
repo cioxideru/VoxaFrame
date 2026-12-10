@@ -9,7 +9,7 @@ public enum WatchLaterAutoDownload {
     public struct Decision: Equatable, Sendable {
         /// Videos to queue now, in Watch Later order.
         public var queue: [OfflineBatchItem] = []
-        /// What to remember as handled after queueing; nil keeps the stored set.
+        /// What to remember as handled for this identity after queueing.
         public var handled: Set<String>
         /// New videos left for a later run because the device is short of space.
         public var deferredForSpace = 0
@@ -33,31 +33,48 @@ public enum WatchLaterAutoDownload {
         return Decision(queue: fitting, handled: next, deferredForSpace: plan.items.count - fitting.count)
     }
 
-    /// Unknown paths count as Wi-Fi only when the person allowed any network: a guess must not spend mobile data.
-    public static func networkAllows(_ path: ConnectivityPath?, wifiOnly: Bool) -> Bool {
-        guard let path else { return !wifiOnly }
-        guard path.isSatisfied else { return false }
-        return !wifiOnly || (!path.isExpensive && !path.isConstrained)
+    /// The account a run belongs to: the Google account plus the selected channel (Brand Account), nil while signed out
+    /// or before the account is known. Handled videos are kept per identity, so switching accounts never mixes them.
+    public static func identity(signedIn: Bool, accountName: String?, pageID: String?) -> String? {
+        guard signedIn, let accountName, !accountName.isEmpty else { return nil }
+        return "\(accountName)|\(pageID ?? "primary")"
     }
 }
 
-/// Watch Later videos the auto-download already handled. Nil until the first run after it was turned on.
+/// Watch Later videos the auto-download already handled, per account identity. Nil until the first run for that
+/// identity after the setting was turned on.
 public protocol WatchLaterHandledStoring: Sendable {
-    func load() -> Set<String>?
-    func save(_ handled: Set<String>?)
+    func load(identity: String) -> Set<String>?
+    func save(_ handled: Set<String>, identity: String)
+    /// Forgets every identity (the setting was turned off or on).
+    func reset()
 }
 
-/// Kept in the app's defaults: video IDs only, no account data. `UserDefaults` is thread-safe; nothing else is stored.
+/// Kept in the app's defaults: video IDs under a hash of the identity, so no account name is stored.
+/// `UserDefaults` is thread-safe; nothing else is stored.
 public struct WatchLaterHandledDefaults: WatchLaterHandledStoring, @unchecked Sendable {
-    public static let key = "offline.watchLater.handledIDs"
+    public static let key = "offline.watchLater.handledIDsByAccount"
     private let defaults: UserDefaults
     public init(defaults: UserDefaults = .standard) { self.defaults = defaults }
-    public func load() -> Set<String>? { defaults.stringArray(forKey: Self.key).map(Set.init) }
-    public func save(_ handled: Set<String>?) {
-        if let handled {
-            defaults.set(handled.sorted(), forKey: Self.key)
-        } else {
-            defaults.removeObject(forKey: Self.key)
+    public func load(identity: String) -> Set<String>? {
+        stored()[Self.hash(identity)].map(Set.init)
+    }
+    public func save(_ handled: Set<String>, identity: String) {
+        var all = stored()
+        all[Self.hash(identity)] = handled.sorted()
+        defaults.set(all, forKey: Self.key)
+    }
+    public func reset() { defaults.removeObject(forKey: Self.key) }
+    private func stored() -> [String: [String]] {
+        defaults.dictionary(forKey: Self.key) as? [String: [String]] ?? [:]
+    }
+    /// FNV-1a, 64 bit: stable across launches, unlike `hashValue`.
+    static func hash(_ identity: String) -> String {
+        var value: UInt64 = 0xcbf2_9ce4_8422_2325
+        for byte in identity.utf8 {
+            value ^= UInt64(byte)
+            value = value &* 0x0000_0100_0000_01b3
         }
+        return String(value, radix: 16)
     }
 }
