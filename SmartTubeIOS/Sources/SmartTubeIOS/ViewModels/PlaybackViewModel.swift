@@ -37,6 +37,8 @@ public final class PlaybackViewModel {
     @ObservationIgnored var offlineSponsorLookupID: String?
     @ObservationIgnored var offlineTranslationTask: Task<Void, Never>?
     @ObservationIgnored var offlineMedia: any OfflineMediaPreparing = OfflineMediaPreparer()
+    /// Identifies this player's handlers in `RemoteCommandRegistry`.
+    nonisolated let remoteCommandOwner = UUID()
     /// Saved watch positions that streamed and downloaded playback resume from.
     @ObservationIgnored var videoStates: VideoStateStore = .shared
     /// The player's per-video translation toggle: `nil` follows Settings, `true` translates even
@@ -539,7 +541,8 @@ public final class PlaybackViewModel {
         setupRateObserver()
         setupBufferedRangeObserver()
         #if canImport(UIKit)
-        setupRemoteCommandCenter()
+        // Lock-screen commands are installed when this player starts playback, not here: SwiftUI can create
+        // throwaway players (e.g. a Shorts view's initial state) that must not take over the main player's handlers.
         setupAudioSessionObserver()
         setupRouteChangeObserver()
         setupAirPlayObserver()
@@ -569,15 +572,7 @@ public final class PlaybackViewModel {
         if let obs = audioSessionObserver { audioSessionNotificationCenter.removeObserver(obs) }
         if let obs = routeChangeObserver { NotificationCenter.default.removeObserver(obs) }
         #if canImport(UIKit)
-        let center = MPRemoteCommandCenter.shared()
-        center.playCommand.removeTarget(nil)
-        center.pauseCommand.removeTarget(nil)
-        center.togglePlayPauseCommand.removeTarget(nil)
-        center.skipForwardCommand.removeTarget(nil)
-        center.skipBackwardCommand.removeTarget(nil)
-        center.changePlaybackPositionCommand.removeTarget(nil)
-        center.nextTrackCommand.removeTarget(nil)
-        center.previousTrackCommand.removeTarget(nil)
+        releaseRemoteCommands()
         #endif
     }
 

@@ -108,68 +108,76 @@ extension PlaybackViewModel {
         let center = MPRemoteCommandCenter.shared()
         center.nextTrackCommand.isEnabled = hasNext
         center.previousTrackCommand.isEnabled = hasPrevious
-        // Remove any existing targets first so this function is safe to call
-        // multiple times (e.g. early in loadAsync AND at readyToPlay) without
-        // accumulating duplicate handlers.
-        center.playCommand.removeTarget(nil)
-        center.pauseCommand.removeTarget(nil)
-        center.togglePlayPauseCommand.removeTarget(nil)
-        center.skipForwardCommand.removeTarget(nil)
-        center.skipBackwardCommand.removeTarget(nil)
-        center.changePlaybackPositionCommand.removeTarget(nil)
-        center.nextTrackCommand.removeTarget(nil)
-        center.previousTrackCommand.removeTarget(nil)
-
-        center.playCommand.addTarget { [weak self] _ in
-            Task { @MainActor [weak self] in
-                guard let self, player.currentItem != nil else { return }
-                parkedResourceCleanup.cancel()
-                parkedVideoId = nil
-                requestAudioPlayback()
-            }
-            return .success
-        }
-        center.pauseCommand.addTarget { [weak self] _ in
-            Task { @MainActor [weak self] in
-                self?.cancelStallRecovery()
-                self?.cancelBackgroundQualityUpgrade()
-                self?.playbackDemand.pause()
-                self?.cancelPendingAudioPlayback()
-                self?.player.pause()
-                self?.isPlaying = false
-                self?.updateNowPlayingPlayback()
-            }
-            return .success
-        }
-        center.togglePlayPauseCommand.addTarget { [weak self] _ in
-            Task { @MainActor [weak self] in self?.togglePlayPause() }
-            return .success
-        }
         center.skipForwardCommand.preferredIntervals = [10]
-        center.skipForwardCommand.addTarget { [weak self] event in
-            let interval = (event as? MPSkipIntervalCommandEvent)?.interval ?? 10
-            Task { @MainActor [weak self] in self?.seekRelative(seconds: interval) }
-            return .success
-        }
         center.skipBackwardCommand.preferredIntervals = [10]
-        center.skipBackwardCommand.addTarget { [weak self] event in
-            let interval = (event as? MPSkipIntervalCommandEvent)?.interval ?? 10
-            Task { @MainActor [weak self] in self?.seekRelative(seconds: -interval) }
-            return .success
+        // Installing replaces the handlers of whichever player owned them (this one included), so calling this
+        // again (early in loadAsync and at readyToPlay) never accumulates duplicates.
+        RemoteCommandRegistry.shared.install(owner: remoteCommandOwner) {
+            [
+                Self.register(center.playCommand) { [weak self] _ in
+                    Task { @MainActor [weak self] in
+                        guard let self, player.currentItem != nil else { return }
+                        parkedResourceCleanup.cancel()
+                        parkedVideoId = nil
+                        requestAudioPlayback()
+                    }
+                    return .success
+                },
+                Self.register(center.pauseCommand) { [weak self] _ in
+                    Task { @MainActor [weak self] in
+                        self?.cancelStallRecovery()
+                        self?.cancelBackgroundQualityUpgrade()
+                        self?.playbackDemand.pause()
+                        self?.cancelPendingAudioPlayback()
+                        self?.player.pause()
+                        self?.isPlaying = false
+                        self?.updateNowPlayingPlayback()
+                    }
+                    return .success
+                },
+                Self.register(center.togglePlayPauseCommand) { [weak self] _ in
+                    Task { @MainActor [weak self] in self?.togglePlayPause() }
+                    return .success
+                },
+                Self.register(center.skipForwardCommand) { [weak self] event in
+                    let interval = (event as? MPSkipIntervalCommandEvent)?.interval ?? 10
+                    Task { @MainActor [weak self] in self?.seekRelative(seconds: interval) }
+                    return .success
+                },
+                Self.register(center.skipBackwardCommand) { [weak self] event in
+                    let interval = (event as? MPSkipIntervalCommandEvent)?.interval ?? 10
+                    Task { @MainActor [weak self] in self?.seekRelative(seconds: -interval) }
+                    return .success
+                },
+                Self.register(center.changePlaybackPositionCommand) { [weak self] event in
+                    let position = (event as? MPChangePlaybackPositionCommandEvent)?.positionTime ?? 0
+                    Task { @MainActor [weak self] in self?.seek(to: position) }
+                    return .success
+                },
+                Self.register(center.nextTrackCommand) { [weak self] _ in
+                    Task { @MainActor [weak self] in self?.playNext() }
+                    return .success
+                },
+                Self.register(center.previousTrackCommand) { [weak self] _ in
+                    Task { @MainActor [weak self] in self?.playPrevious() }
+                    return .success
+                },
+            ]
         }
-        center.changePlaybackPositionCommand.addTarget { [weak self] event in
-            let position = (event as? MPChangePlaybackPositionCommandEvent)?.positionTime ?? 0
-            Task { @MainActor [weak self] in self?.seek(to: position) }
-            return .success
-        }
-        center.nextTrackCommand.addTarget { [weak self] _ in
-            Task { @MainActor [weak self] in self?.playNext() }
-            return .success
-        }
-        center.previousTrackCommand.addTarget { [weak self] _ in
-            Task { @MainActor [weak self] in self?.playPrevious() }
-            return .success
-        }
+    }
+
+    /// Removes this player's lock-screen handlers; another player's handlers stay.
+    nonisolated func releaseRemoteCommands() {
+        RemoteCommandRegistry.shared.release(owner: remoteCommandOwner)
+    }
+
+    // Nonisolated: MediaPlayer calls handlers off the main actor; each one hops to it with a Task.
+    nonisolated private static func register(
+        _ command: MPRemoteCommand,
+        handler: @escaping @Sendable (MPRemoteCommandEvent) -> MPRemoteCommandHandlerStatus
+    ) -> RemoteCommandRegistration {
+        let target = command.addTarget(handler: handler)
+        return RemoteCommandRegistration { command.removeTarget(target) }
     }
 
     func updateNowPlayingInfo() {

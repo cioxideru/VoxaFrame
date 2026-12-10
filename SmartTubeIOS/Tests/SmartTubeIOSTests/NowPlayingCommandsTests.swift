@@ -75,6 +75,29 @@ struct NowPlayingCommandsTests {
         #expect(MPRemoteCommandCenter.shared().previousTrackCommand.isEnabled == true)
     }
 
+    // MARK: - Owner-scoped handlers (PLAN-0056)
+
+    /// Stopping the Shorts player after the main player took over must leave the main player's handlers.
+    @Test func stoppingAnotherPlayerKeepsOwnerHandlers() {
+        let main = PlaybackViewModel()
+        let shorts = PlaybackViewModel(isShortsPlayer: true)
+        shorts.setupRemoteCommandCenter()
+        main.setupRemoteCommandCenter()
+        shorts.stop()
+        #expect(RemoteCommandRegistry.shared.owner == main.remoteCommandOwner)
+        main.stop()
+        #expect(RemoteCommandRegistry.shared.owner == nil)
+    }
+
+    /// Creating a player (SwiftUI may build throwaway ones) does not take over the playing player's handlers.
+    @Test func creatingPlayerKeepsOwnerHandlers() {
+        let main = PlaybackViewModel()
+        main.setupRemoteCommandCenter()
+        _ = PlaybackViewModel(isShortsPlayer: true)
+        #expect(RemoteCommandRegistry.shared.owner == main.remoteCommandOwner)
+        main.stop()
+    }
+
     // MARK: - Artwork fetch starts on new video
 
     /// updateNowPlayingInfo() should set cachedArtworkVideoID when a video with a
