@@ -17,8 +17,17 @@ protocol UploadFeedSource: Sendable {
 protocol UploadNotificationPosting: Sendable {
     func isAuthorized() async -> Bool
     func requestAuthorization() async -> Bool
+    /// Gathers what the notification shows (the thumbnail download). May be slow; nothing is
+    /// submitted yet, so the caller can still drop it.
+    func prepare(_ video: Video) async -> PreparedUploadNotification
     /// Submits the notification; `false` when the system refused it.
-    func post(_ video: Video) async -> Bool
+    func submit(_ notification: PreparedUploadNotification) async -> Bool
+}
+
+/// A notification ready to submit: the video and its downloaded thumbnail, if any.
+struct PreparedUploadNotification: Sendable {
+    let video: Video
+    var thumbnailFile: URL?
 }
 
 /// Requests and cancels the iOS background refresh. A no-op on macOS.
@@ -97,9 +106,18 @@ struct SystemUploadNotificationPoster: UploadNotificationPosting {
     func isAuthorized() async -> Bool { await LocalNotificationPermission.isAuthorized() }
     func requestAuthorization() async -> Bool { await LocalNotificationPermission.request() }
 
-    func post(_ video: Video) async -> Bool {
+    func prepare(_ video: Video) async -> PreparedUploadNotification {
+        PreparedUploadNotification(video: video, thumbnailFile: await thumbnailFile(for: video))
+    }
+
+    func submit(_ notification: PreparedUploadNotification) async -> Bool {
+        let video = notification.video
         let content = NewUploadNotificationContent.make(for: video)
-        if let attachment = await thumbnailAttachment(for: video) { content.attachments = [attachment] }
+        if let file = notification.thumbnailFile,
+            let attachment = try? UNNotificationAttachment(identifier: "thumbnail", url: file)
+        {
+            content.attachments = [attachment]
+        }
         let request = UNNotificationRequest(
             identifier: NewUploadNotificationContent.identifier(for: video), content: content, trigger: nil)
         do {
@@ -112,7 +130,7 @@ struct SystemUploadNotificationPoster: UploadNotificationPosting {
     }
 
     /// One small image request per notification; skipped on failure or cancellation.
-    private func thumbnailAttachment(for video: Video) async -> UNNotificationAttachment? {
+    private func thumbnailFile(for video: Video) async -> URL? {
         guard let url = video.thumbnailURL, !Task.isCancelled else { return nil }
         var request = URLRequest(url: url)
         request.timeoutInterval = Self.thumbnailTimeout
@@ -120,8 +138,7 @@ struct SystemUploadNotificationPoster: UploadNotificationPosting {
             let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode), !data.isEmpty
         else { return nil }
         let file = FileManager.default.temporaryDirectory.appendingPathComponent("upload-\(video.id).jpg")
-        guard (try? data.write(to: file, options: .atomic)) != nil else { return nil }
-        return try? UNNotificationAttachment(identifier: "thumbnail", url: file)
+        return (try? data.write(to: file, options: .atomic)) != nil ? file : nil
     }
 }
 
@@ -322,7 +339,10 @@ public final class NewUploadAlerts {
         var delivered = 0
         for item in pending.prefix(NewUploadDetector.maxNotificationsPerCheck) {
             guard shouldContinue else { break }
-            let accepted = await poster.post(item.video)
+            let prepared = await poster.prepare(item.video)
+            // Turned off or interrupted while the thumbnail loaded: submit nothing, keep it queued.
+            guard shouldContinue else { break }
+            let accepted = await poster.submit(prepared)
             guard settings().newUploadNotificationsEnabled else { break }
             if accepted {
                 await store.delivered(item.video.id)

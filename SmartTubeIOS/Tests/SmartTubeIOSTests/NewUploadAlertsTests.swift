@@ -34,6 +34,7 @@ private final class FakePoster: UploadNotificationPosting, @unchecked Sendable {
     private var posts: [String] = []
     private var requests = 0
     private var outcomeHook: Outcome?
+    private var prepareHook: (@Sendable (String) async -> Void)?
     init(authorized: Bool = true, grants: Bool = true) {
         self.authorized = authorized
         self.grants = grants
@@ -44,6 +45,8 @@ private final class FakePoster: UploadNotificationPosting, @unchecked Sendable {
     var attempted: [String] { lock.withLock { attempts } }
     var requestCount: Int { lock.withLock { requests } }
     func setOutcome(_ hook: Outcome?) { lock.withLock { outcomeHook = hook } }
+    /// Runs while a notification is prepared (the thumbnail download), before any submission.
+    func setPrepare(_ hook: (@Sendable (String) async -> Void)?) { lock.withLock { prepareHook = hook } }
     // Async protocol witness. swiftlint:disable:next async_without_await
     func isAuthorized() async -> Bool { lock.withLock { authorized } }
     // Async protocol witness. swiftlint:disable:next async_without_await
@@ -54,13 +57,19 @@ private final class FakePoster: UploadNotificationPosting, @unchecked Sendable {
             return grants
         }
     }
-    func post(_ video: Video) async -> Bool {
+    func prepare(_ video: Video) async -> PreparedUploadNotification {
+        let hook = lock.withLock { prepareHook }
+        await hook?(video.id)
+        return PreparedUploadNotification(video: video)
+    }
+    func submit(_ notification: PreparedUploadNotification) async -> Bool {
+        let id = notification.video.id
         let hook = lock.withLock {
-            attempts.append(video.id)
+            attempts.append(id)
             return outcomeHook
         }
-        let accepted = await hook?(video.id) ?? true
-        if accepted { lock.withLock { posts.append(video.id) } }
+        let accepted = await hook?(id) ?? true
+        if accepted { lock.withLock { posts.append(id) } }
         return accepted
     }
 }
@@ -343,6 +352,41 @@ struct NewUploadAlertsTests {
         #expect(await running.value == 0)
         #expect(harness.poster.attempted.isEmpty)
         #expect(await harness.store.current() == SeenUploads())
+    }
+
+    @Test("turning the feature off while the thumbnail loads submits nothing")
+    func disableDuringThumbnail() async throws {
+        let harness = try Harness()
+        await harness.alerts.check(.enabled)
+        harness.local.set([video("b"), video("a")])
+        let (entered, enteredContinuation) = AsyncStream<String>.makeStream()
+        let (release, releaseContinuation) = AsyncStream<Void>.makeStream()
+        harness.poster.setPrepare { id in
+            enteredContinuation.yield(id)
+            for await _ in release { break }
+        }
+        let alerts = harness.alerts
+        let running = Task { await alerts.check(.background) }
+        var preparing = entered.makeAsyncIterator()
+        #expect(await preparing.next() == "b")
+
+        harness.settings.settings.newUploadNotificationsEnabled = false
+        await harness.alerts.enabledChanged(false)
+        releaseContinuation.finish()
+        #expect(await running.value == 0)
+        #expect(harness.poster.attempted.isEmpty)
+    }
+
+    @Test("an expiry while the thumbnail loads submits nothing and keeps the video queued")
+    func expiryDuringThumbnail() async throws {
+        let harness = try Harness()
+        await harness.alerts.check(.enabled)
+        harness.local.set([video("b"), video("a")])
+        harness.poster.setPrepare { _ in withUnsafeCurrentTask { $0?.cancel() } }
+        let alerts = harness.alerts
+        #expect(await Task { await alerts.check(.background) }.value == 0)
+        #expect(harness.poster.attempted.isEmpty)
+        #expect(await harness.store.current().pending.map(\.video.id) == ["b"])
     }
 
     @Test("notification content groups by channel and opens the video")
