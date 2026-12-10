@@ -16,6 +16,16 @@ private final class ResetFailedPlayer: AVPlayer {
     }
 }
 
+/// Healthy until `isDead`: lets a test deliver transport callbacks for a player the reset just killed.
+private final class DyingPlayer: AVPlayer {
+    // Set once by the test on MainActor before the overrides are read there.
+    nonisolated(unsafe) var isDead = false
+    override var status: AVPlayer.Status { isDead ? .failed : super.status }
+    override var error: (any Error)? {
+        isDead ? NSError(domain: AVFoundationErrorDomain, code: PlaybackViewModel.mediaServicesResetErrorCode) : nil
+    }
+}
+
 private final class ReadyLocalItem: AVPlayerItem {
     override var status: AVPlayerItem.Status { .readyToPlay }
 }
@@ -204,29 +214,113 @@ struct MediaServicesResetTests {
         #expect(model.mediaServicesReset.unconfirmedRecoveries == 0)
     }
 
-    @Test("A second failure before playback recovers shows Try Again, which rebuilds and reloads")
-    func repeatedResetAsksTheUser() async {
+    @Test("A replacement that fails before its seek keeps the position; Try Again resumes there")
+    func twoFailuresKeepPosition() async {
         let factory = PlayerFactoryProbe()
-        let started = await playing(downloadedVideo("mediareset2"), at: 30, factory: factory)
+        let video = downloadedVideo("mediareset2")
+        let started = await playing(video, at: 30, factory: factory)
         let model = started.model
         defer { model.stop() }
-        model.mediaServicesReset.unconfirmedRecoveries = MediaServicesResetRecovery.maxAutomaticRecoveries
+        await started.store.save(videoId: video.id, position: 50, duration: 60)
 
         model.handleMediaServicesReset(failedPlayer: model.player)
+        // The reload has cleared currentTime and has not restored the position yet.
+        #expect(model.currentTime == 0)
+        model.handleMediaServicesReset(failedPlayer: model.player)
 
+        #expect(factory.made.count == 2)
         #expect(model.error is MediaServicesResetError)
         #expect(!model.isLoading)
-        #expect(model.player.currentItem == nil)
-        #expect(factory.made.count == 1)
 
         model.retryLoad()
 
-        #expect(factory.made.count == 2)
-        #expect(model.player === factory.made.last)
+        #expect(factory.made.count == 3)
         #expect(model.mediaServicesReset.unconfirmedRecoveries == 0)
         #expect(await eventually { started.isPlayingLatest })
         #expect(await eventually { model.currentTime == 30 })
         #expect(model.error == nil)
+    }
+
+    @Test("The reset's own rate drop is not taken for a pause from outside")
+    func rateDropBeforeResetStillRecovers() async {
+        let factory = PlayerFactoryProbe()
+        let started = await playing(downloadedVideo("mediareset-rate"), at: 30, factory: factory)
+        let model = started.model
+        defer { model.stop() }
+        let dying = DyingPlayer()
+        model.installPlayer(dying)
+        dying.replaceCurrentItem(with: AVPlayerItem(asset: AVMutableComposition()))
+        model.isPlaying = true
+        dying.isDead = true
+
+        // The transport callback runs before the reset's status callback.
+        model.handlePlayerRateChange(0, timeControlStatus: .paused)
+
+        #expect(!model.playbackDemand.isPaused)
+        #expect(factory.made.count == 1)
+        #expect(await eventually { started.isPlayingLatest })
+        #expect(await eventually { model.currentTime == 30 })
+    }
+
+    @Test(
+        "Backgrounded with background playback off, a loading player waits for Try Again",
+        arguments: [false, true])
+    func backgroundedLoadingDefers(pauseLiftedInBackground: Bool) async {
+        let factory = PlayerFactoryProbe()
+        let model = model(factory: factory)
+        defer { model.stop() }
+        let media = FreshLocalMedia()
+        model.offlineMedia = media
+        model.offlineSponsor = NoStoredSponsorSegments()
+        model.videoStates = VideoStateStore(suiteName: "test-\(UUID().uuidString)")
+        model.settings.backgroundPlaybackEnabled = false
+        model.load(video: downloadedVideo("mediareset-bg-\(pauseLiftedInBackground)"), incognito: true)
+        #expect(model.isLoading)
+
+        model.handleBackground()
+        // A request in the background (an interruption ending) lifts the in-app pause, not the background one.
+        if pauseLiftedInBackground { model.playbackDemand.resume() }
+        model.handleMediaServicesReset(failedPlayer: nil)
+
+        #expect(factory.made.isEmpty)
+        #expect(model.mediaServicesReset.needsRebuild)
+        #expect(!model.isLoading && !model.isPlaying)
+        #expect(model.error is MediaServicesResetError)
+
+        model.handleForeground()
+        #expect(factory.made.isEmpty)
+        model.retryLoad()
+
+        #expect(factory.made.count == 1)
+        #expect(await eventually { model.player.currentItem === media.latest && model.isPlaying && !model.isLoading })
+    }
+
+    @Test(
+        "A translation hold recovers at once, but not after the app went to the background",
+        arguments: [false, true])
+    func translationHold(backgrounded: Bool) async {
+        let factory = PlayerFactoryProbe()
+        let started = await playing(downloadedVideo("mediareset-hold-\(backgrounded)"), at: 30, factory: factory)
+        let model = started.model
+        defer { model.stop() }
+        model.settings.backgroundPlaybackEnabled = false
+        // Yandex is preparing the translation: the video is held, not paused by the user.
+        model.setPlayingForVoiceOver(false)
+        if backgrounded { model.handleBackground() }
+
+        model.handleMediaServicesReset(failedPlayer: nil)
+
+        if backgrounded {
+            #expect(factory.made.isEmpty)
+            #expect(!model.isPlaying && !model.isLoading)
+            #expect(model.error == nil)
+            model.handleForeground()
+            #expect(factory.made.isEmpty)
+            model.togglePlayPause()
+        }
+        #expect(factory.made.count == 1)
+        #expect(await eventually { started.isPlayingLatest })
+        #expect(await eventually { model.currentTime == 30 })
     }
 
     @Test("A stopped player stays stopped while the active one recovers; it is rebuilt on its next load")

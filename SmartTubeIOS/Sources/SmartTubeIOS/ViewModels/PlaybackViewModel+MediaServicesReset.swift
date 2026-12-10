@@ -11,10 +11,13 @@ private let playerLog = ViewModelLogger(category: "Player")
 // through AVAudioSession; macOS has no audio session, so every platform also watches the
 // player and its item for that error. Recovery pauses, rebuilds the video and voice-over
 // players, re-arms the audio session and reloads the current video at its position.
-// Only a player that is playing (or loading, stalled, held for a translation) recovers at once.
-// A paused, suspended or stopped one keeps its state and is rebuilt when it is used again
-// (play, resume, load), so a reset never restarts hidden playback or takes the audio session
-// from the player in front. The notification and the players' errors of one reset are one event.
+// Recovery follows the user's playback intent, not the transport state: a reset itself drops the
+// rate, and loading or a translation hold also leave the player silent. A player recovers at once
+// only while it owns the audio session, nobody paused it on purpose (`playbackDemand.isPaused`:
+// in-app, lock screen, PiP, suspend, interruption) and the app is not paused in the background.
+// Any other player keeps its state and is rebuilt when playback is requested again (play, resume,
+// load, Try Again), so a reset never restarts hidden playback or takes the audio session from the
+// player in front. The notification and the players' errors of one reset are one event.
 // One automatic attempt per failure: if the replacement itself fails the same way before any item
 // becomes ready, an error with Try Again is shown instead of looping.
 
@@ -29,6 +32,8 @@ final class MediaServicesResetRecovery {
     var resumePosition: (videoID: String, position: TimeInterval)?
     /// The player died while inactive; it is rebuilt when it is used again.
     var needsRebuild = false
+    /// The app went to the background with background playback off: nothing may start until it returns.
+    var isBackgroundPaused = false
     /// The replacement built for the latest reset, until its item becomes ready: a notification
     /// arriving meanwhile is the same reset reported late, not a new one.
     weak var replacementAwaitingReady: AVPlayer?
@@ -114,12 +119,23 @@ extension PlaybackViewModel {
         }
     }
 
-    /// True while the user expects this player to be producing sound or loading toward it.
+    /// True while the user expects this player to play now (loading, stalled and translation holds included).
     var wantsPlaybackAfterMediaServicesReset: Bool {
-        guard currentVideo != nil, ownsPlaybackAudioSession else { return false }
-        if isPlaying || isLoading || audioPlaybackTask != nil || stallRecoveryTask != nil { return true }
-        if case .waiting = voiceOver.state { return true }
-        return false
+        currentVideo != nil && ownsPlaybackAudioSession && !playbackDemand.isPaused
+            && !mediaServicesReset.isBackgroundPaused && !isHandlingAudioInterruption
+    }
+
+    /// Called before a silent player is settled as paused from outside: the reset's own rate drop is no
+    /// user pause. True when the player failed with the reset and recovery took over instead.
+    func mediaServicesResetCausedPause() -> Bool {
+        guard Self.hasMediaServicesResetFailure(player) else { return false }
+        handleMediaServicesReset(failedPlayer: player)
+        return true
+    }
+
+    /// Background playback off: the app keeps the player paused until it returns to the foreground.
+    func setBackgroundPausedForMediaServicesReset(_ paused: Bool) {
+        mediaServicesReset.isBackgroundPaused = paused
     }
 
     /// `failedPlayer` nil: the system notification, which concerns whatever player is current.
@@ -139,6 +155,7 @@ extension PlaybackViewModel {
                 )
             }
             mediaServicesReset.needsRebuild = true
+            deferRecoveryUntilPlaybackIsRequested()
             return
         }
         let automatic = mediaServicesReset.unconfirmedRecoveries < MediaServicesResetRecovery.maxAutomaticRecoveries
@@ -180,7 +197,37 @@ extension PlaybackViewModel {
         return true
     }
 
-    private static func hasMediaServicesResetFailure(_ player: AVPlayer) -> Bool {
+    /// The dead player can do nothing until it is rebuilt: stop work that would act on it. A load in flight
+    /// becomes an error with Try Again, since a paused player without an item offers no Play.
+    private func deferRecoveryUntilPlaybackIsRequested() {
+        // The voice player died too; the reload starts the translation again.
+        if voiceOver.state != .idle { voiceOver.replacePlayerAfterMediaServicesReset() }
+        guard currentVideo != nil, isLoading || player.currentItem == nil, parkedVideoId == nil else { return }
+        captureMediaServicesResumePosition()
+        loadTask?.cancel()
+        loadTask = nil
+        exhaustiveRetryTask?.cancel()
+        exhaustiveRetryTask = nil
+        isLoading = false
+        error = MediaServicesResetError()
+    }
+
+    /// Keeps the pending position for the same video until a reload restores it: a reload that fails
+    /// before its seek has neither `currentTime` nor `savedPositionToRestore` to offer.
+    private func captureMediaServicesResumePosition() {
+        guard let video = currentVideo else {
+            mediaServicesReset.resumePosition = nil
+            return
+        }
+        let position = currentTime > 0 ? currentTime : (savedPositionToRestore ?? 0)
+        if position.isFinite, position > 0 {
+            mediaServicesReset.resumePosition = (video.id, position)
+        } else if mediaServicesReset.resumePosition?.videoID != video.id {
+            mediaServicesReset.resumePosition = nil
+        }
+    }
+
+    static func hasMediaServicesResetFailure(_ player: AVPlayer) -> Bool {
         (player.status == .failed && isMediaServicesReset(player.error))
             || (player.currentItem?.status == .failed && isMediaServicesReset(player.currentItem?.error))
     }
@@ -193,13 +240,7 @@ extension PlaybackViewModel {
     }
 
     private func rebuildPlayersAfterMediaServicesReset() {
-        mediaServicesReset.resumePosition = nil
-        if let video = currentVideo {
-            let position = currentTime > 0 ? currentTime : (savedPositionToRestore ?? 0)
-            if position.isFinite, position > 0 {
-                mediaServicesReset.resumePosition = (video.id, position)
-            }
-        }
+        captureMediaServicesResumePosition()
         loadTask?.cancel()
         exhaustiveRetryTask?.cancel()
         exhaustiveRetryTask = nil

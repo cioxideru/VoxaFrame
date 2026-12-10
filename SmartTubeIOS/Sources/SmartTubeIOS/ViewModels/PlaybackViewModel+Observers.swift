@@ -90,6 +90,7 @@ extension PlaybackViewModel {
 
     /// The player was paused without our transport: settle the pause as the in-app pause does.
     func syncPauseFromOutside() {
+        if mediaServicesResetCausedPause() { return }
         settlePause()
         voiceOver.sync()
         #if canImport(UIKit)

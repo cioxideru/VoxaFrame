@@ -249,6 +249,7 @@ extension PlaybackViewModel {
     /// Reactivates the AVAudioSession and resumes the player if it was playing
     /// before the interruption/background transition.
     public func handleForeground() {
+        setBackgroundPausedForMediaServicesReset(false)
         guard player.currentItem != nil else { return }
         // Resume only if we consider ourselves to be in playing state.
         // isPlaying is kept in sync with player.rate via KVO, so this only fires
@@ -264,6 +265,7 @@ extension PlaybackViewModel {
     public func handleBackground() {
         shortsPreloader?.cancel()
         guard !settings.backgroundPlaybackEnabled else { return }
+        setBackgroundPausedForMediaServicesReset(true)
         playbackDemand.pause()
         cancelPendingAudioPlayback()
         cancelBackgroundQualityUpgrade()
