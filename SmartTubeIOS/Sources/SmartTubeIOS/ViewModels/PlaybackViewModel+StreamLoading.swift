@@ -268,6 +268,10 @@ extension PlaybackViewModel {
     }
 
     func restoreSavedPosition(_ state: VideoStateStore.State?, for video: Video) {
+        if let position = takeMediaServicesResumePosition(for: video) {
+            savedPositionToRestore = position
+            return
+        }
         // Shorts always start from the beginning, including a swipe back to a watched Short.
         savedPositionToRestore = !video.isShort && (state?.position ?? 0) > 5 ? state?.position : nil
     }

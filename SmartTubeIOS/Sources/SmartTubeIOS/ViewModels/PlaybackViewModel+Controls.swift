@@ -134,6 +134,7 @@ extension PlaybackViewModel {
         pendingSeek = nil
         guard finished, let item, player.currentItem === item else { return }
         currentTime = time
+        confirmMediaServicesResumePosition()
         refreshBufferedSpan()
     }
 

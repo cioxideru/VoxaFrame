@@ -17585,6 +17585,18 @@
         }
       }
     },
+    "Playback was interrupted by the system. Tap Try Again to continue." : {
+      "comment" : "Player error after the system media services restarted and automatic recovery failed.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Playback was interrupted by the system. Tap Try Again to continue."
+          }
+        }
+      }
+    },
     "Player" : {
       "comment" : "Settings section header",
       "extractionState" : "manual",

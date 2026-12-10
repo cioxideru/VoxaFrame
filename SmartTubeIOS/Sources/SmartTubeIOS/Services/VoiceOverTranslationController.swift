@@ -70,7 +70,7 @@ final class VoiceOverTranslationController {
     @ObservationIgnored private let localFileAllowed: (URL) -> Bool
     @ObservationIgnored private let client: any YandexVOTServing
     @ObservationIgnored private let api: InnerTubeAPI?
-    @ObservationIgnored private let voicePlayer = AVPlayer()
+    @ObservationIgnored private var voicePlayer = VoiceOverTranslationController.makeVoicePlayer()
     @ObservationIgnored private weak var mainPlayer: AVPlayer?
     @ObservationIgnored private var timeObserver: Any?
     @ObservationIgnored private var task: Task<Void, Never>?
@@ -93,7 +93,12 @@ final class VoiceOverTranslationController {
         self.api = api
         self.client = client
         self.localFileAllowed = localFileAllowed
-        voicePlayer.automaticallyWaitsToMinimizeStalling = false
+    }
+
+    private static func makeVoicePlayer() -> AVPlayer {
+        let player = AVPlayer()
+        player.automaticallyWaitsToMinimizeStalling = false
+        return player
     }
 
     // MARK: - Interface
@@ -157,6 +162,20 @@ final class VoiceOverTranslationController {
         videoId = nil
         state = .idle
     }
+
+    /// A media services reset kills the voice player with the video's: stop the translation and
+    /// build a fresh player. The video reload starts the translation again.
+    func replacePlayerAfterMediaServicesReset() {
+        let wasMuted = voicePlayer.isMuted
+        stop()
+        voicePlayer = Self.makeVoicePlayer()
+        voicePlayer.isMuted = wasMuted
+        votLog.notice("voice player rebuilt after media services reset")
+    }
+
+    #if DEBUG
+    var testVoicePlayer: AVPlayer { voicePlayer }
+    #endif
 
     /// "Watch without translation": stops and resumes the video if it was held for Yandex.
     func cancelAndResume() {
@@ -309,7 +328,7 @@ final class VoiceOverTranslationController {
         let resume = if case .waiting = state { true } else { false }
         // No AVURLAssetPreferPreciseDurationAndTimingKey: on an hour-long streamed MP3 a precise
         // seek makes mediaplaybackd scan the file, its RPC times out and the system kills it,
-        // taking every AVPlayer in the app down with it (-11819 until relaunch).
+        // taking every AVPlayer in the app down with it (-11819 until the players are rebuilt).
         let item = AVPlayerItem(url: url)
         item.audioTimePitchAlgorithm = .timeDomain
         cancelVoiceSeek()

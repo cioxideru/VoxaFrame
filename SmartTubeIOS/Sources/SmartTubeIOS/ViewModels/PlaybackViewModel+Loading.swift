@@ -37,6 +37,8 @@ extension PlaybackViewModel {
             playerLog.notice("[load] already loading \(video.id) — ignoring duplicate call")
             return
         }
+        // After the duplicate check: an ignored repeat must not drop a recovery in progress.
+        rebuildDeferredPlayerBeforeLoad(of: video)
         // Cancel any previous in-flight load so we never have two concurrent API
         // fetches for the same (or different) video running at the same time.
         loadTask?.cancel()
@@ -229,8 +231,12 @@ extension PlaybackViewModel {
     /// Resets the retry guard and reloads the current video from scratch.
     public func retryLoad() {
         guard let video = currentVideo else { return }
+        prepareRetryAfterMediaServicesReset()
         loadTask?.cancel()
+        // The per-video translation choice belongs to the video, not to the failed attempt.
+        let voiceOverChoice = voiceOverOverride
         resetPlaybackForLoad(video: video, incognito: isIncognito)
+        voiceOverOverride = voiceOverChoice
         isLoading = true
         loadTask = Task { [weak self] in
             guard let self else { return }
@@ -244,6 +250,7 @@ extension PlaybackViewModel {
     /// Reactivates the AVAudioSession and resumes the player if it was playing
     /// before the interruption/background transition.
     public func handleForeground() {
+        setBackgroundPausedForMediaServicesReset(false)
         guard player.currentItem != nil else { return }
         // Resume only if we consider ourselves to be in playing state.
         // isPlaying is kept in sync with player.rate via KVO, so this only fires
@@ -259,6 +266,7 @@ extension PlaybackViewModel {
     public func handleBackground() {
         shortsPreloader?.cancel()
         guard !settings.backgroundPlaybackEnabled else { return }
+        setBackgroundPausedForMediaServicesReset(true)
         playbackDemand.pause()
         cancelPendingAudioPlayback()
         cancelBackgroundQualityUpgrade()

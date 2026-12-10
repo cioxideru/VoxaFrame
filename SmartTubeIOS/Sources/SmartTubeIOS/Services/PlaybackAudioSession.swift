@@ -48,7 +48,22 @@ actor PlaybackAudioSession {
         var isEmpty: Bool { lock.withLock { current == nil } }
     }
 
+    /// Set from MainActor when mediaserverd restarted; read by the next activation on this actor.
+    private final class ResetFlag: @unchecked Sendable {
+        private let lock = NSLock()
+        private var isSet = false
+
+        func set() { lock.withLock { isSet = true } }
+        func take() -> Bool {
+            lock.withLock {
+                defer { isSet = false }
+                return isSet
+            }
+        }
+    }
+
     nonisolated private let intent = Intent()
+    nonisolated private let mediaServicesReset = ResetFlag()
     private let driver: Driver
     private var configured = false
     private var activeOwner: UUID?
@@ -60,8 +75,16 @@ actor PlaybackAudioSession {
     nonisolated func invalidate(_ id: UUID) { intent.invalidate(id) }
     nonisolated func isCurrent(_ id: UUID) -> Bool { intent.contains(id) }
 
+    /// After a media services reset the native session lost its category and activation:
+    /// the next `activate` configures and activates it again, even for the same owner.
+    nonisolated func markMediaServicesReset() { mediaServicesReset.set() }
+
     func activate(_ id: UUID, force: Bool = false) throws -> Bool {
         guard accepts(id) else { return false }
+        if mediaServicesReset.take() {
+            configured = false
+            activeOwner = nil
+        }
         if activeOwner == id, !force { return true }
         if !configured {
             try measured("configure") { try driver.configure() }
