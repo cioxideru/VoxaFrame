@@ -58,10 +58,7 @@ enum OfflineMedia {
             }
             return item
         case .audioOnly:
-            guard try await !asset.loadTracks(withMediaType: .audio).isEmpty else {
-                throw OfflineLibraryError.missingAudio
-            }
-            return AVPlayerItem(asset: asset)
+            return try await audioOnlyItem(asset)
         case .file:
             guard try await !asset.loadTracks(withMediaType: .video).isEmpty else {
                 throw OfflineLibraryError.invalidFile
@@ -74,6 +71,22 @@ enum OfflineMedia {
             return AVPlayerItem(
                 asset: try await composition(video: asset, sound: [AVURLAsset(url: audioURL)]).composition)
         }
+    }
+
+    /// A saved audio file alone, cut to where its samples really end: YouTube's fragmented audio reports an
+    /// inflated length like its video (see `mediaDuration`), and the player would show that length.
+    @MainActor static func audioOnlyItem(_ asset: AVURLAsset) async throws -> AVPlayerItem {
+        guard let track = try await asset.loadTracks(withMediaType: .audio).first else {
+            throw OfflineLibraryError.missingAudio
+        }
+        let composition = AVMutableComposition()
+        guard
+            let composed = composition.addMutableTrack(
+                withMediaType: .audio, preferredTrackID: kCMPersistentTrackID_Invalid)
+        else { throw OfflineLibraryError.invalidFile }
+        let duration = try await mediaDuration(of: track, in: asset)
+        try composed.insertTimeRange(CMTimeRange(start: .zero, duration: duration), of: track, at: .zero)
+        return AVPlayerItem(asset: composition)
     }
 
     /// Picture from `video` and the first audio track of each `sound` asset on one timeline, each cut to the

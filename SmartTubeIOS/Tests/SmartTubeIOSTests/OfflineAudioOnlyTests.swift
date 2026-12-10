@@ -1,6 +1,7 @@
 import AVFoundation
 import Foundation
 import Testing
+import UniformTypeIdentifiers
 
 @testable import SmartTubeIOS
 @testable import SmartTubeIOSCore
@@ -233,5 +234,91 @@ struct OfflineAudioOnlyTests {
         await #expect(throws: OfflineLibraryError.self) {
             try await coordinator.playbackVideo(entry: entry, audioOnly: voice, translation: nil)
         }
+    }
+
+    // MARK: Duration of fragmented audio
+
+    /// YouTube's fragmented audio keeps the full length in `mdhd`; played as is, the timeline shows about twice it.
+    @MainActor @Test func audioOnlyItemKeepsTheRealLengthOfFragmentedAudio() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let url = directory.appendingPathComponent("fragmented.m4a")
+        try await FragmentedAudioFixture.write(to: url, seconds: 2, in: directory)
+        let asset = AVURLAsset(url: url)
+        let reported = try await asset.load(.duration).seconds
+        #expect(reported > 3.5, "fixture no longer reproduces the inflated length: \(reported)")
+
+        let item = try await OfflineMedia.audioOnlyItem(asset)
+
+        let length = try await item.asset.load(.duration).seconds
+        #expect(abs(length - 2) < 0.2, "item length \(length)")
+        #expect(try await item.asset.loadTracks(withMediaType: .video).isEmpty)
+    }
+}
+
+/// A fragmented AAC file whose `mvhd` and `mdhd` carry the full length, as YouTube's DASH audio does.
+private enum FragmentedAudioFixture {
+    static func write(to url: URL, seconds: Double, in directory: URL) async throws {
+        let plain = directory.appendingPathComponent("plain.m4a")
+        let format = try #require(AVAudioFormat(standardFormatWithSampleRate: 44_100, channels: 1))
+        do {
+            let file = try AVAudioFile(
+                forWriting: plain,
+                settings: [AVFormatIDKey: kAudioFormatMPEG4AAC, AVSampleRateKey: 44_100, AVNumberOfChannelsKey: 1])
+            let frames = AVAudioFrameCount(44_100 * seconds)
+            let buffer = try #require(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: frames))
+            buffer.frameLength = frames
+            try file.write(from: buffer)
+        }
+        let source = AVURLAsset(url: plain)
+        let track = try #require(try await source.loadTracks(withMediaType: .audio).first)
+        let hint = try await track.load(.formatDescriptions).first
+        let reader = try AVAssetReader(asset: source)
+        let output = AVAssetReaderTrackOutput(track: track, outputSettings: nil)
+        reader.add(output)
+
+        let writer = AVAssetWriter(contentType: UTType.mpeg4Movie)
+        writer.outputFileTypeProfile = .mpeg4AppleHLS
+        writer.preferredOutputSegmentInterval = CMTime(seconds: 0.5, preferredTimescale: 600)
+        writer.initialSegmentStartTime = .zero
+        let segments = AudioSegmentCollector()
+        writer.delegate = segments
+        let input = AVAssetWriterInput(mediaType: .audio, outputSettings: nil, sourceFormatHint: hint)
+        input.expectsMediaDataInRealTime = false
+        writer.add(input)
+        #expect(reader.startReading())
+        #expect(writer.startWriting())
+        writer.startSession(atSourceTime: .zero)
+        while let sample = output.copyNextSampleBuffer() {
+            while !input.isReadyForMoreMediaData { await Task.yield() }
+            #expect(input.append(sample))
+        }
+        input.markAsFinished()
+        await writer.finishWriting()
+        #expect(writer.status == .completed)
+        var data = segments.data
+        for box in ["mvhd", "mdhd"] {
+            // Version 0 header: version/flags, creation, modification, timescale, then the duration.
+            let body = try #require(data.range(of: Data(box.utf8))).upperBound
+            #expect(data[body] == 0)
+            let timescale = data[(body + 12)..<(body + 16)].reduce(UInt32(0)) { $0 << 8 | UInt32($1) }
+            let duration = UInt32(seconds * Double(timescale)).bigEndian
+            data.replaceSubrange((body + 16)..<(body + 20), with: withUnsafeBytes(of: duration) { Data($0) })
+        }
+        try data.write(to: url)
+    }
+}
+
+/// AVAssetWriter calls the delegate on its own queue; `lock` guards the collected bytes.
+private final class AudioSegmentCollector: NSObject, AVAssetWriterDelegate, @unchecked Sendable {
+    private let lock = NSLock()
+    private var bytes = Data()
+    var data: Data { lock.withLock { bytes } }
+
+    func assetWriter(
+        _ writer: AVAssetWriter, didOutputSegmentData segmentData: Data, segmentType: AVAssetSegmentType
+    ) {
+        lock.withLock { bytes.append(segmentData) }
     }
 }
