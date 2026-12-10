@@ -1,5 +1,4 @@
 import Foundation
-import Network
 import os
 
 private let cacheLog = Logger(subsystem: appSubsystem, category: "PreloadCache")
@@ -148,29 +147,34 @@ public actor VideoPreloadCache {
 
     // MARK: - Network-aware throttling (Phase K)
 
-    nonisolated private let pathMonitor = NWPathMonitor()
-    private var currentPath: NWPath? = nil
+    private var currentPath: ConnectivityPath?
+    nonisolated private let pathSubscription = PathSubscription()
 
     init(
         api: InnerTubeAPI = InnerTubeAPI(),
         sponsorBlock: SponsorBlockService = SponsorBlockService(),
         deArrow: DeArrowService = DeArrowService(),
         wkHLSNow: @escaping @Sendable () -> Date = Date.init,
-        monitorNetwork: Bool = true
+        monitorNetwork: Bool = true,
+        connectivity: any ConnectivityMonitoring = NetworkConnectivity.shared
     ) {
         self.api = api
         self.sponsorBlock = sponsorBlock
         self.deArrow = deArrow
         self.wkHLSNow = wkHLSNow
-        pathMonitor.pathUpdateHandler = { [weak self] path in
-            Task { await self?.updatePath(path) }
-        }
-        if monitorNetwork { pathMonitor.start(queue: .global(qos: .background)) }
+        guard monitorNetwork else { return }
+        let paths = connectivity.paths()
+        pathSubscription.hold(
+            Task { [weak self] in
+                for await path in paths {
+                    guard let self else { return }
+                    await updatePath(path)
+                }
+            })
     }
 
     deinit {
         demandTask?.cancel()
-        pathMonitor.cancel()
     }
 
     // MARK: - Public: auth token
@@ -259,7 +263,7 @@ public actor VideoPreloadCache {
     // MARK: - Private: worker pool drain
 
     /// Updates the tracked network path and re-evaluates the worker pool.
-    private func updatePath(_ path: NWPath) {
+    private func updatePath(_ path: ConnectivityPath) {
         currentPath = path
         drainQueue()
     }
@@ -267,7 +271,7 @@ public actor VideoPreloadCache {
     /// Maximum concurrent prefetch workers for the current network path.
     /// Returns 0 when offline — new prefetches are paused but in-flight tasks continue.
     var networkCap: Int {  // internal for tests
-        guard let path = currentPath, path.status == .satisfied else {
+        guard let path = currentPath, path.isSatisfied else {
             // No path yet or path unsatisfied — allow WiFi workers until first update.
             return currentPath == nil ? Self.maxWorkersWiFi : 0
         }
@@ -281,7 +285,7 @@ public actor VideoPreloadCache {
     /// Cellular/expensive paths skip the cosmetic DeArrow fetch. End cards come only from the account player
     /// response in Phase 2 (PLAN-0047), so they are never prefetched.
     var allowedPrefetchDataTypes: Set<String> {  // internal for tests
-        guard let path = currentPath, path.status == .satisfied else {
+        guard let path = currentPath, path.isSatisfied else {
             return currentPath == nil
                 ? ["playerInfo", "nextInfo", "sponsorSegments", "deArrowBranding"] : []
         }
@@ -738,4 +742,13 @@ public struct CachedVideoData: Sendable {
         self.deArrowBranding = deArrowBranding
         self.staleFields = staleFields
     }
+}
+
+/// Holds the connectivity subscription of a cache; the nonisolated init cannot store into actor state, and
+/// releasing the cache releases this box, which ends the subscription.
+private final class PathSubscription: @unchecked Sendable {
+    private let lock = NSLock()
+    private var task: Task<Void, Never>?
+    func hold(_ task: Task<Void, Never>) { lock.withLock { self.task = task } }
+    deinit { task?.cancel() }
 }

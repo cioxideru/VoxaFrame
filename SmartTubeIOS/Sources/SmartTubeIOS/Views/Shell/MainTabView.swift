@@ -96,6 +96,10 @@ struct MainTabView: View {
                 selectedTab = .section(.library)
             }
             .environment(\.libraryQueueRequest, $libraryQueueRequested)
+            .offlineFallback(isShowingOffline: selectedTab == .section(.offline)) {
+                channelPushes[.section(.offline)] = nil
+                selectedTab = .section(.offline)
+            }
             .onReceive(NotificationCenter.default.publisher(for: .navigateToSearch)) { _ in
                 selectedTab = .section(.search)
             }

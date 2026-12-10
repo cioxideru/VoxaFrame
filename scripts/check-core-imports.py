@@ -11,7 +11,8 @@ BASE_MODULES = {
 # Existing adapters are migrated separately. These exceptions permit no new callers.
 LEGACY_IMPORTS = {
     "InnerTubeAPI.swift": {"Network"},
-    "VideoPreloadCache.swift": {"Network"},
+    # The one shared NWPathMonitor (PLAN-0057); it replaced VideoPreloadCache's own monitor.
+    "NetworkConnectivity.swift": {"Network"},
     "BotGuardClient.swift": {"JavaScriptCore"},
     "DownloadActivityAttributes.swift": {"ActivityKit"},
     "HomeWidgetSnapshot.swift": {"ImageIO", "UniformTypeIdentifiers"},

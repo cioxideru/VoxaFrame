@@ -34,6 +34,10 @@ struct MainTVTabView: View {
             }
         }
         .environment(searchVM)
+        .offlineFallback(isShowingOffline: selectedTab == .offline) {
+            channelPushes[.offline] = nil
+            selectedTab = .offline
+        }
         .onReceive(NotificationCenter.default.publisher(for: .navigateToSearch)) { _ in
             selectedTab = .search
         }

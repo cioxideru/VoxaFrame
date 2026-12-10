@@ -63,6 +63,9 @@ struct MainSidebarView: View {
             selection = .section(.library)
         }
         .environment(\.libraryQueueRequest, $libraryQueueRequested)
+        .offlineFallback(isShowingOffline: selection == .section(.offline)) {
+            selection = .section(.offline)
+        }
         .onReceive(NotificationCenter.default.publisher(for: .navigateToSearch)) { _ in
             selection = .section(.search)
         }

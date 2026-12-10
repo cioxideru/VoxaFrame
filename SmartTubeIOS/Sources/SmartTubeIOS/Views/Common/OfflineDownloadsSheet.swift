@@ -132,8 +132,11 @@ struct OfflineDownloadsSheet: View {
                     Image(systemName: OfflinePresentation.part(of: job.track).symbol)
                 }
                 status.label.detail(OfflinePresentation.jobSizeText(job, sizes: sizes))
-                if case .downloading(let progress) = status {
+                switch status {
+                case .downloading(let progress), .paused(let progress):
                     ProgressView(value: progress).accessibilityHidden(true)
+                default:
+                    EmptyView()
                 }
                 if let error = job.error {
                     Text(OfflinePresentation.failureText(error))
@@ -142,6 +145,7 @@ struct OfflineDownloadsSheet: View {
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             HStack(spacing: VFSpace.s8) {
+                pauseAction(job)
                 jobAction(job)
                 Button(role: .destructive) {
                     deletion = job
@@ -166,6 +170,43 @@ struct OfflineDownloadsSheet: View {
             Text("Delete task and files", bundle: .module), isDisabled: isLocked,
             identifier: AccessibilityID.offlineDeleteJob(job.id)
         ) { deletion = job }
+    }
+
+    @ViewBuilder private func pauseAction(_ job: OfflineJob) -> some View {
+        switch OfflinePresentation.pauseAction(job) {
+        case .pause:
+            Button {
+                guard !isLocked else { return }
+                coordinator.pause(job)
+            } label: {
+                Label {
+                    Text("Pause download", bundle: .module)
+                } icon: {
+                    Image(systemName: AppSymbol.pauseDownload)
+                }
+                .frame(minWidth: offlineIconTarget, minHeight: offlineIconTarget)
+            }
+            .labelStyle(.iconOnly)
+            .disabled(isLocked)
+            .accessibilityIdentifier(AccessibilityID.offlinePause(job.id))
+        case .resume:
+            Button {
+                guard !isLocked else { return }
+                coordinator.resume(job)
+            } label: {
+                Label {
+                    Text("Resume download", bundle: .module)
+                } icon: {
+                    Image(systemName: AppSymbol.resumeDownload)
+                }
+                .frame(minWidth: offlineIconTarget, minHeight: offlineIconTarget)
+            }
+            .labelStyle(.iconOnly)
+            .disabled(isLocked)
+            .accessibilityIdentifier(AccessibilityID.offlineResume(job.id))
+        case nil:
+            EmptyView()
+        }
     }
 
     @ViewBuilder private func jobAction(_ job: OfflineJob) -> some View {

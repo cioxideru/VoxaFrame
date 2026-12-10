@@ -19,6 +19,8 @@ protocol OfflineTransporting: Sendable {
     func cancel(_ attempt: UUID) async
     func acknowledge(_ attempt: UUID)
     func setYielding(_ yielding: Bool) async
+    /// Holds one attempt's transfer suspended until resumed; playback yielding never resumes a paused attempt.
+    func setPaused(_ attempt: UUID, paused: Bool) async
     func setForeground(_ foreground: Bool)
 }
 
@@ -48,6 +50,7 @@ final class OfflineDownloadTransport: NSObject, OfflineTransporting, URLSessionD
     #endif
     private var pressureYielding = false
     private var pressureRevision: UInt64 = 0
+    private var pausedAttempts: Set<UUID> = []
     private var stagingErrors: [UUID: String] = [:]
 
     init(directory: URL) {
@@ -116,7 +119,7 @@ final class OfflineDownloadTransport: NSObject, OfflineTransporting, URLSessionD
             task.priority = URLSessionTask.lowPriority
             if cancelledAttempts.contains(attempt) {
                 task.cancel()
-            } else if !pressureYielding {
+            } else if !pressureYielding, !pausedAttempts.contains(attempt) {
                 task.resume()
             }
         }
@@ -269,6 +272,7 @@ final class OfflineDownloadTransport: NSObject, OfflineTransporting, URLSessionD
         completionLock.withLock {
             retainedAttempts.remove(attempt)
             cancelledAttempts.remove(attempt)
+            pausedAttempts.remove(attempt)
         }
     }
 
@@ -293,9 +297,28 @@ final class OfflineDownloadTransport: NSObject, OfflineTransporting, URLSessionD
             guard revision == pressureRevision else { return }
             for task in tasks {
                 if yielding, task.state == .running { task.suspend() }
-                if !yielding, task.state == .suspended { task.resume() }
+                if !yielding, task.state == .suspended, !Self.isPaused(task, in: pausedAttempts) { task.resume() }
             }
         }
+    }
+
+    func setPaused(_ attempt: UUID, paused: Bool) async {
+        completionLock.withLock {
+            if paused { pausedAttempts.insert(attempt) } else { pausedAttempts.remove(attempt) }
+        }
+        let tasks = await allTasks().filter { $0.taskDescription == attempt.uuidString }
+        completionLock.withLock {
+            // A later call wins: act only while the recorded intent still matches this one.
+            guard pausedAttempts.contains(attempt) == paused else { return }
+            for task in tasks {
+                if paused, task.state == .running { task.suspend() }
+                if !paused, !pressureYielding, task.state == .suspended { task.resume() }
+            }
+        }
+    }
+
+    private static func isPaused(_ task: URLSessionTask, in paused: Set<UUID>) -> Bool {
+        task.taskDescription.flatMap(UUID.init(uuidString:)).map(paused.contains) ?? false
     }
 
     func urlSession(
@@ -358,7 +381,7 @@ final class OfflineDownloadTransport: NSObject, OfflineTransporting, URLSessionD
                 let chunk = files.downloadTask(with: request)
                 chunk.taskDescription = id.uuidString
                 chunk.priority = URLSessionTask.lowPriority
-                if !pressureYielding { chunk.resume() }
+                if !pressureYielding, !pausedAttempts.contains(id) { chunk.resume() }
                 return true
             }
             if continued { return }

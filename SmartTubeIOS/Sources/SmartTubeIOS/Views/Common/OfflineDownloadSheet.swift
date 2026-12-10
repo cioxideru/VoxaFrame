@@ -12,6 +12,7 @@ struct OfflineDownloadSheet: View {
     @State private var error: String?
     @State private var loading = true
     @State private var reload = 0
+    @State private var freeBytes: Int64?
 
     private var videos: [OfflineTrack] { OfflineSelection.videos(in: catalog) }
     private var selectedVideo: OfflineTrack? { videos.first { $0.id == videoID } }
@@ -73,6 +74,8 @@ struct OfflineDownloadSheet: View {
                                 )
                                 .font(.caption)
                             }
+                            OfflineLowSpaceNotice(
+                                check: spaceCheck(for: tracks), identifier: AccessibilityID.offlineQueueLowSpace)
                         }
                     }
                 } header: {
@@ -130,6 +133,7 @@ struct OfflineDownloadSheet: View {
         // Presented from the player's UIKit-hosted cover too, which does not pass the root `.tint` on.
         .tint(store.settings.accentColor.color)
         .task(id: reload) {
+            freeBytes = OfflineSizes.freeBytes(at: OfflineCoordinator.directory)
             loading = true
             do {
                 let loaded = try await OfflineCoordinator.shared.catalog(video: video)
@@ -153,6 +157,14 @@ struct OfflineDownloadSheet: View {
         .onChange(of: videoID) { _, _ in
             if !audio.contains(where: { $0.id == audioID }) { audioID = preferredAudioID }
         }
+    }
+
+    /// This selection plus what the queue still has to fetch, against the free space read when the sheet opened.
+    private func spaceCheck(for tracks: [OfflineTrack]) -> OfflineSpaceCheck {
+        let snapshot = OfflineCoordinator.shared.snapshot
+        let queued = OfflineSizes.totals(entries: [], jobs: snapshot.jobs, sizes: OfflineDiskSizes()).remaining
+        return OfflineSizes.spaceCheck(
+            free: freeBytes, needed: queued + (OfflineSelection.estimatedBytes(for: tracks) ?? 0))
     }
 
     private var downloadButton: some View {

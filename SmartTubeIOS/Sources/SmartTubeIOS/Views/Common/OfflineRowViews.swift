@@ -324,6 +324,12 @@ extension OfflinePresentation.JobStatus {
                 text: Text(
                     "Downloading · \(progress, format: .percent.precision(.fractionLength(0)))", bundle: .module),
                 symbol: AppSymbol.download, style: AnyShapeStyle(.primary))
+        case .paused(let progress):
+            OfflineStatusLabel(
+                text: progress > 0
+                    ? Text("Paused · \(progress, format: .percent.precision(.fractionLength(0)))", bundle: .module)
+                    : Text("Paused", bundle: .module),
+                symbol: AppSymbol.pause, style: AnyShapeStyle(.secondary))
         case .completed:
             OfflineStatusLabel(
                 text: Text("Completed", bundle: .module), symbol: AppSymbol.checkmarkCircle,
@@ -344,6 +350,8 @@ extension OfflinePresentation.EntryStatus {
         switch self {
         case .downloading(let progress):
             OfflinePresentation.JobStatus.downloading(progress).label
+        case .paused:
+            OfflinePresentation.JobStatus.paused(0).label
         case .preparing:
             OfflinePresentation.JobStatus.resolving.label
         case .queued:
@@ -398,14 +406,48 @@ struct OfflineTotalsLabel: View {
 
     var body: some View {
         let saved = OfflineSizes.totals(entries: entries, jobs: jobs, sizes: sizes).onDisk
-        if saved > 0 {
-            let text = OfflinePresentation.bytesText(saved)
-            Text(text)
-                .font(.footnote.monospacedDigit())
-                .foregroundStyle(.secondary)
-                .lineLimit(1)
-                .accessibilityLabel(Text("Offline storage used: \(text)", bundle: .module))
-                .accessibilityIdentifier(AccessibilityID.offlineTotals)
+        HStack(spacing: VFSpace.s4) {
+            if saved > 0 {
+                let text = OfflinePresentation.bytesText(saved)
+                Text(text)
+                    .accessibilityLabel(Text("Offline storage used: \(text)", bundle: .module))
+                    .accessibilityIdentifier(AccessibilityID.offlineTotals)
+            }
+            if saved > 0, sizes.freeBytes != nil {
+                Text(verbatim: "·").accessibilityHidden(true)  // verbatim: separator glyph, not words
+            }
+            if let free = sizes.freeBytes {
+                let text = OfflinePresentation.bytesText(free)
+                Text(
+                    "\(text) free", bundle: .module,
+                    comment: "Free space left on the device, next to used offline space"
+                )
+                .accessibilityLabel(Text("Free on this device: \(text)", bundle: .module))
+                .accessibilityIdentifier(AccessibilityID.offlineFreeSpace)
+            }
+        }
+        .font(.footnote.monospacedDigit())
+        .foregroundStyle(.secondary)
+        .lineLimit(1)
+    }
+}
+
+/// Warns when the device is nearly full or the queued downloads will not fit; nothing when there is room.
+struct OfflineLowSpaceNotice: View {
+    let check: OfflineSpaceCheck
+    let identifier: String
+
+    var body: some View {
+        if let message = OfflinePresentation.spaceWarning(check) {
+            Label {
+                Text(message)
+            } icon: {
+                Image(systemName: AppSymbol.warning)
+            }
+            .font(.footnote)
+            .foregroundStyle(VFColor.warning)
+            .fixedSize(horizontal: false, vertical: true)
+            .accessibilityIdentifier(identifier)
         }
     }
 }

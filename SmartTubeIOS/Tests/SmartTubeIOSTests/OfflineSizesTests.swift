@@ -123,7 +123,7 @@ struct OfflineSizesTests {
         let root = try directory()
         defer { try? FileManager.default.removeItem(at: root) }
         let store = OfflineLibraryStore(directory: root)
-        let scanner = OfflineSizeScanner(store: store, partialInterval: .zero)
+        let scanner = OfflineSizeScanner(store: store, partialInterval: .zero, freeSpace: { _ in nil })
         let queued = try await store.enqueue(
             video: Video(id: "v", title: "T", channelTitle: "C"), tracks: [.automatic])
         let attempt = try #require(queued.jobs.first?.attempt)
@@ -145,5 +145,30 @@ struct OfflineSizesTests {
         try await store.completeRemovals()
         sizes = try await scanner.sizes()
         #expect(sizes == OfflineDiskSizes())
+    }
+
+    @Test func spaceCheckWarnsBelowTheThresholdAndWhenTheEstimateDoesNotFit() {
+        let gb = OfflineSizes.lowSpaceThreshold
+        #expect(OfflineSizes.spaceCheck(free: nil, needed: 10 * gb) == .enough)
+        #expect(OfflineSizes.spaceCheck(free: 5 * gb, needed: 2 * gb) == .enough)
+        #expect(OfflineSizes.spaceCheck(free: 5 * gb, needed: 4 * gb + 1) == .low(free: 5 * gb))
+        #expect(OfflineSizes.spaceCheck(free: gb / 2, needed: 0) == .low(free: gb / 2))
+        #expect(OfflineSizes.spaceCheck(free: 3 * gb, needed: 4 * gb) == .insufficient(free: 3 * gb, needed: 4 * gb))
+        #expect(OfflineSizes.spaceCheck(free: 3 * gb, needed: -1) == .enough)
+    }
+
+    @Test func freeBytesReadsTheVolumeOfTheNearestExistingFolder() throws {
+        let missing = FileManager.default.temporaryDirectory
+            .appendingPathComponent(UUID().uuidString).appendingPathComponent("not-yet")
+        let free = try #require(OfflineSizes.freeBytes(at: missing))
+        #expect(free > 0)
+    }
+
+    @Test func scannerReportsFreeSpaceOfTheLibraryFolder() async throws {
+        let root = try directory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = OfflineLibraryStore(directory: root)
+        let scanner = OfflineSizeScanner(store: store, freeSpace: { url in url == root ? 42 : nil })
+        #expect(try await scanner.sizes().freeBytes == 42)
     }
 }

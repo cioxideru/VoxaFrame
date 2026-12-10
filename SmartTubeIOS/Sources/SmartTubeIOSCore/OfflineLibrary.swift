@@ -95,6 +95,10 @@ public struct OfflineJob: Codable, Sendable, Identifiable {
     public var error: String?
     public var nextResolutionAt: Date?
     public var resolutionAttempts: Int = 0
+    /// Set by the person; a paused job keeps its partial data and is not started or resumed until they resume it.
+    /// Absent in manifests written before pausing existed.
+    public var pausedByUser: Bool?
+    public var isPaused: Bool { pausedByUser == true }
 }
 public struct OfflineRemoval: Codable, Sendable {
     public let videoID: String?
@@ -252,7 +256,19 @@ public actor OfflineLibraryStore {
         job.error = nil
         job.nextResolutionAt = nil
         job.resolutionAttempts = 0
+        job.pausedByUser = nil
         next.jobs.append(job)
+        return try commit(next)
+    }
+    /// Pauses or resumes an unfinished job. Its state and attempt stay as they are, so a running transfer keeps
+    /// its partial data and the same attempt continues on resume.
+    @discardableResult public func setPaused(id: UUID, paused: Bool) throws -> OfflineSnapshot {
+        var next = try snapshot()
+        guard let index = next.jobs.firstIndex(where: { $0.id == id }),
+            [.queued, .resolving, .downloading].contains(next.jobs[index].state),
+            next.jobs[index].isPaused != paused
+        else { return next }
+        next.jobs[index].pausedByUser = paused ? true : nil
         return try commit(next)
     }
     public func deferResolution(attempt: UUID, until date: Date) throws -> OfflineSnapshot {

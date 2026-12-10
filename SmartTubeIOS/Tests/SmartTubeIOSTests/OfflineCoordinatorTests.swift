@@ -38,6 +38,22 @@ final class OfflineFakeTransport: OfflineTransporting, @unchecked Sendable {
     func acknowledge(_ attempt: UUID) { lock.withLock { _ = acknowledged.insert(attempt) } }
     func isAcknowledged(_ attempt: UUID) -> Bool { lock.withLock { acknowledged.contains(attempt) } }
     func setYielding(_ yielding: Bool) { lock.withLock { self.yielding = yielding } }
+    private var paused: Set<UUID> = []
+    struct PauseChange {
+        let attempt: UUID
+        let paused: Bool
+        let whileYielding: Bool
+    }
+    private var pauseLog: [PauseChange] = []
+    var pausedAttempts: Set<UUID> { lock.withLock { paused } }
+    /// Every pause change with the yielding state it arrived under, in order.
+    var pauseChanges: [PauseChange] { lock.withLock { pauseLog } }
+    func setPaused(_ attempt: UUID, paused isPaused: Bool) {
+        lock.withLock {
+            if isPaused { paused.insert(attempt) } else { paused.remove(attempt) }
+            pauseLog.append(PauseChange(attempt: attempt, paused: isPaused, whileYielding: yielding))
+        }
+    }
     func setForeground(_ foreground: Bool) {}
 }
 struct OfflineFakeResolver: OfflineResolving {

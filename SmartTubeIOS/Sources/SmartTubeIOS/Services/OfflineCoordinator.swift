@@ -39,7 +39,7 @@ public final class OfflineCoordinator {
     public private(set) var isYielding = false
     public private(set) var ready = false
     @ObservationIgnored let store: OfflineLibraryStore
-    @ObservationIgnored private let transport: any OfflineTransporting
+    @ObservationIgnored let transport: any OfflineTransporting
     @ObservationIgnored private var resolver: any OfflineResolving
     @ObservationIgnored private let notifications: any OfflineNotifying
     @ObservationIgnored private let validate: @Sendable (URL, OfflineTrack, Bool) async throws -> Void
@@ -128,6 +128,7 @@ public final class OfflineCoordinator {
                 let active = await transport.activeAttempts()
                 apply(try await store.recover(activeAttempts: active))
                 for attempt in active.subtracting(activeIDs) { await transport.cancel(attempt) }
+                await holdPausedTransfers()
                 isYielding = demand.isYielding
                 await transport.setYielding(isYielding)
                 error = nil
@@ -217,6 +218,7 @@ public final class OfflineCoordinator {
                 let active = await transport.activeAttempts()
                 apply(try await store.recover(activeAttempts: active))
                 for attempt in active.subtracting(activeIDs) { await transport.cancel(attempt) }
+                await holdPausedTransfers()
                 persistenceBlocked = false
                 error = nil
                 let events = deferredEvents
@@ -262,23 +264,17 @@ public final class OfflineCoordinator {
             } catch { blockPersistence(error) }
         }
     }
-    func retry(_ job: OfflineJob) {
-        guard !persistenceBlocked else { return }
-        Task {
-            do {
-                apply(try await store.retry(id: job.id))
-                pump()
-            } catch { blockPersistence(error) }
-        }
-    }
-    private func pump() {
+    func pump() {
         guard ready, !persistenceBlocked, !isYielding, (snapshot.pendingRemovals ?? []).isEmpty
         else { return }
         wakeTask?.cancel()
         wakeTask = nil
         // Reserve slots before any store/resolver suspension; concurrent pump calls cannot admit a job twice.
-        var active = activeIDs.union(resolverTasks.keys)
-        for job in snapshot.jobs where job.state == .queued && (job.nextResolutionAt ?? .distantPast) <= now() {
+        // A paused transfer gives up its slot; resuming it may briefly exceed the limit.
+        let paused = Set(snapshot.jobs.filter(\.isPaused).map(\.attempt))
+        var active = activeIDs.subtracting(paused).union(resolverTasks.keys)
+        for job in snapshot.jobs
+        where job.state == .queued && !job.isPaused && (job.nextResolutionAt ?? .distantPast) <= now() {
             guard active.count < maximumConcurrentDownloads else { break }
             guard !active.contains(job.attempt), let entry = snapshot.entries.first(where: { $0.id == job.videoID })
             else { continue }
@@ -356,8 +352,10 @@ public final class OfflineCoordinator {
     private func scheduleWake() {
         wakeTask?.cancel()
         guard
-            let date = snapshot.jobs.filter({ $0.state == .queued && resolverTasks[$0.attempt] == nil })
-                .compactMap(\.nextResolutionAt).min()
+            let date = snapshot.jobs.filter({
+                $0.state == .queued && !$0.isPaused && resolverTasks[$0.attempt] == nil
+            })
+            .compactMap(\.nextResolutionAt).min()
         else {
             return
         }
