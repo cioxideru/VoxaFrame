@@ -11,7 +11,8 @@ import os
 //   1. GET accounts.google.com/accounts/OAuthLogin?issueuberauth=1
 //      → HTTP 302 redirect, uberauth token in Location URL
 //   2. GET accounts.google.com/MergeSession?uberauth=…&continue=https://www.youtube.com/
-//      → follows redirects, sets SAPISID cookie in HTTPCookieStorage.shared
+//      → follows redirects in a private cookie store, copied to HTTPCookieStorage.shared only if
+//        the session is unchanged
 //   3. Read SAPISID value, store on AuthService.sapisid
 //
 // This must be called after a successful sign-in (step 5 of the device-code
@@ -25,6 +26,8 @@ extension AuthService {
     /// On success, sets `self.sapisid` to the extracted value.
     /// All errors are caught internally; this method never throws.
     func fetchYouTubeWebCookies() async {
+        // A sign-out or another sign-in during any wait below drops the result (`isCurrentSession`).
+        let generation = sessionGeneration
         // Use validAccessToken() so we refresh an expired token before making API calls.
         // This handles the case where accessToken was cleared at startup (expired) but
         // refreshToken is still valid — common after an overnight Mac restart.
@@ -46,7 +49,8 @@ extension AuthService {
             authLog.notice("[cookies] tokeninfo received (\(infoData.count) bytes)")
             // Extract gaiaId from `sub` claim (only present when openid scope is in token)
             if let infoJSON = try? JSONSerialization.jsonObject(with: infoData) as? [String: Any],
-                let sub = infoJSON["sub"] as? String, !sub.isEmpty
+                let sub = infoJSON["sub"] as? String, !sub.isEmpty,
+                isCurrentSession(generation)
             {
                 gaiaId = sub
                 authLog.notice("[cookies] gaiaId found — MultiBearer Multilogin enabled")
@@ -72,6 +76,7 @@ extension AuthService {
             authLog.notice("[cookies] OAuthLogin request failed: \(error.localizedDescription)")
             return
         }
+        guard isCurrentSession(generation) else { return }
 
         guard let http1 = response1 as? HTTPURLResponse,
             (300..<400).contains(http1.statusCode),
@@ -83,25 +88,34 @@ extension AuthService {
             authLog.notice(
                 "[cookies] OAuthLogin did not redirect (HTTP \(code)) WWW-Authenticate=\(wwwAuth) — trying Multilogin fallback"
             )
-            await fetchSAPISIDViaMultilogin(token: token)
+            await fetchSAPISIDViaMultilogin(token: token, session: generation)
             return
         }
 
         authLog.notice("[cookies] OAuthLogin redirect received — loading MergeSession")
 
-        // Step 2 — load MergeSession URL via shared session (sets SAPISID cookie)
-        // URLSession.shared uses HTTPCookieStorage.shared and follows redirects by default.
+        await adoptMergeSession(mergeURL, session: generation)
+    }
+
+    /// Steps 2–3: loads MergeSession in a private cookie store, then — only if the session that asked
+    /// for it is still current — copies its cookies into `cookieStorage` and keeps SAPISID. A reply
+    /// that lands after sign-out therefore leaves no signed-in cookies behind.
+    func adoptMergeSession(_ mergeURL: URL, session generation: Int) async {
+        let cookies: [HTTPCookie]
         do {
-            let (_, _) = try await URLSession.shared.data(from: mergeURL)
+            cookies = try await loadCookies(mergeURL)
         } catch {
             authLog.notice("[cookies] MergeSession request failed: \(error.localizedDescription)")
             return
         }
+        guard isCurrentSession(generation) else { return }
 
-        // Step 3 — read SAPISID from shared cookie storage
-        let ytURL = URL(string: "https://www.youtube.com")!
-        let cookies = HTTPCookieStorage.shared.cookies(for: ytURL) ?? []
-        guard let sapisidCookie = cookies.first(where: { $0.name == "SAPISID" }) else {
+        for cookie in cookies { cookieStorage.setCookie(cookie) }
+        guard
+            let sapisidCookie = cookies.first(where: {
+                $0.name == "SAPISID" && "www.youtube.com".hasSuffix($0.domain.trimmingCharacters(in: ["."]))
+            })
+        else {
             authLog.notice("[cookies] SAPISID cookie not found after MergeSession — SAPISID unavailable")
             return
         }
@@ -122,7 +136,7 @@ extension AuthService {
     /// - Body: " " (space) to force POST — Chromium pattern
     ///
     /// Reference: chromium/src/google_apis/gaia/gaia_auth_fetcher.cc StartOAuthMultilogin()
-    private func fetchSAPISIDViaMultilogin(token: String) async {
+    private func fetchSAPISIDViaMultilogin(token: String, session generation: Int) async {
         guard
             let url = URL(string: "https://accounts.google.com/oauth/multilogin?source=ChromiumBrowser&reuseCookies=0")
         else { return }
@@ -151,6 +165,7 @@ extension AuthService {
             authLog.notice("[cookies] Multilogin request failed: \(error.localizedDescription)")
             return
         }
+        guard isCurrentSession(generation) else { return }
 
         guard let http = response as? HTTPURLResponse, http.statusCode == 200 else {
             let code = (response as? HTTPURLResponse)?.statusCode ?? 0
