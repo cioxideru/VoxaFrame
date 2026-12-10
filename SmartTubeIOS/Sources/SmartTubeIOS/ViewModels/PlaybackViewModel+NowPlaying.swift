@@ -106,6 +106,54 @@ extension PlaybackViewModel {
         }
     }
 
+    /// Adds the thumbnail to `nowPlayingInfoCache`; the caller publishes it.
+    func updateNowPlayingArtwork(for video: Video) {
+        // Artwork — capture the current image by value so the MPMediaItemArtwork closure
+        // never captures self. MediaPlayer calls the closure on its private serial queue;
+        // capturing self (a @MainActor-isolated type) causes Swift 6 to assert actor
+        // isolation via dispatch_assert_queue and throw EXC_BREAKPOINT (fix238).
+        // OfflineLibraryStore saves the remote thumbnail URL, not image bytes (OQ-0019).
+        // Clear the identity too, so an earlier online fetch cannot publish artwork after this local start.
+        if video.isDownloaded {
+            cachedArtwork = nil
+            cachedArtworkVideoID = nil
+        }
+        guard !video.isDownloaded, let thumbURL = video.thumbnailURL else { return }
+        let snapshot: UIImage = cachedArtwork ?? UIImage()
+        nowPlayingInfoCache[MPMediaItemPropertyArtwork] = MPMediaItemArtwork(
+            boundsSize: CGSize(width: 600, height: 600),
+            requestHandler: makeNonisolatedArtworkProvider(image: snapshot))
+
+        // Kick off fetch only when the video changes to avoid redundant network hits.
+        guard cachedArtworkVideoID != video.id else { return }
+        cachedArtworkVideoID = video.id
+        cachedArtwork = nil
+        Task { [weak self, url = thumbURL, videoID = video.id] in
+            guard let (data, _) = try? await URLSession.shared.data(from: url),
+                let image = UIImage(data: data)
+            else { return }
+            await MainActor.run { [weak self] in
+                guard let self, self.cachedArtworkVideoID == videoID else { return }
+                self.cachedArtwork = image
+                // Update the artwork key in the cache with the real image. Use the
+                // nonisolated factory so MediaPlayer can call the closure from its
+                // internal background queue without hitting the Swift 6 actor-isolation
+                // assertion (same fix as the initial artwork registration above).
+                self.nowPlayingInfoCache[MPMediaItemPropertyArtwork] =
+                    MPMediaItemArtwork(
+                        boundsSize: image.size,
+                        requestHandler: makeNonisolatedArtworkProvider(image: image))
+                self.setNowPlayingInfo(self.nowPlayingInfoCache)
+            }
+        }
+    }
+}
+#endif
+
+// MARK: - Now Playing info (every platform with MediaPlayer, so the package tests cover it)
+
+extension PlaybackViewModel {
+
     func setupRemoteCommandCenter() {
         let center = MPRemoteCommandCenter.shared()
         center.nextTrackCommand.isEnabled = hasNext
@@ -114,7 +162,7 @@ extension PlaybackViewModel {
         center.skipBackwardCommand.preferredIntervals = [10]
         // Installing replaces the handlers of whichever player owned them (this one included), so calling this
         // again (early in loadAsync and at readyToPlay) never accumulates duplicates.
-        RemoteCommandRegistry.shared.install(owner: remoteCommandOwner) {
+        remoteCommands.install(owner: remoteCommandOwner) {
             [
                 Self.register(center.playCommand) { [weak self] _ in
                     Task { @MainActor [weak self] in
@@ -179,60 +227,12 @@ extension PlaybackViewModel {
         return RemoteCommandRegistration { command.removeTarget(target) }
     }
 
-    /// Adds the thumbnail to `nowPlayingInfoCache`; the caller publishes it.
-    func updateNowPlayingArtwork(for video: Video) {
-        // Artwork — capture the current image by value so the MPMediaItemArtwork closure
-        // never captures self. MediaPlayer calls the closure on its private serial queue;
-        // capturing self (a @MainActor-isolated type) causes Swift 6 to assert actor
-        // isolation via dispatch_assert_queue and throw EXC_BREAKPOINT (fix238).
-        // OfflineLibraryStore saves the remote thumbnail URL, not image bytes (OQ-0019).
-        // Clear the identity too, so an earlier online fetch cannot publish artwork after this local start.
-        if video.isDownloaded {
-            cachedArtwork = nil
-            cachedArtworkVideoID = nil
-        }
-        guard !video.isDownloaded, let thumbURL = video.thumbnailURL else { return }
-        let snapshot: UIImage = cachedArtwork ?? UIImage()
-        nowPlayingInfoCache[MPMediaItemPropertyArtwork] = MPMediaItemArtwork(
-            boundsSize: CGSize(width: 600, height: 600),
-            requestHandler: makeNonisolatedArtworkProvider(image: snapshot))
-
-        // Kick off fetch only when the video changes to avoid redundant network hits.
-        guard cachedArtworkVideoID != video.id else { return }
-        cachedArtworkVideoID = video.id
-        cachedArtwork = nil
-        Task { [weak self, url = thumbURL, videoID = video.id] in
-            guard let (data, _) = try? await URLSession.shared.data(from: url),
-                let image = UIImage(data: data)
-            else { return }
-            await MainActor.run { [weak self] in
-                guard let self, self.cachedArtworkVideoID == videoID else { return }
-                self.cachedArtwork = image
-                // Update the artwork key in the cache with the real image. Use the
-                // nonisolated factory so MediaPlayer can call the closure from its
-                // internal background queue without hitting the Swift 6 actor-isolation
-                // assertion (same fix as the initial artwork registration above).
-                self.nowPlayingInfoCache[MPMediaItemPropertyArtwork] =
-                    MPMediaItemArtwork(
-                        boundsSize: image.size,
-                        requestHandler: makeNonisolatedArtworkProvider(image: image))
-                self.setNowPlayingInfo(self.nowPlayingInfoCache)
-            }
-        }
-    }
-}
-#endif
-
-// MARK: - Now Playing info (every platform with MediaPlayer, so the package tests cover it)
-
-extension PlaybackViewModel {
-
     /// Only the player whose handlers are installed shows on the lock screen; the others keep their cache.
-    var ownsLockScreen: Bool { RemoteCommandRegistry.shared.owner == remoteCommandOwner }
+    var ownsLockScreen: Bool { remoteCommands.owner == remoteCommandOwner }
 
     /// Removes this player's lock-screen handlers; another player's handlers stay.
     nonisolated func releaseRemoteCommands() {
-        RemoteCommandRegistry.shared.release(owner: remoteCommandOwner)
+        remoteCommands.release(owner: remoteCommandOwner)
     }
 
     /// The position the player is heading to: a seek in flight counts as already there. Otherwise the item's own

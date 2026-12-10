@@ -6,7 +6,7 @@ import Testing
 @testable import SmartTubeIOS
 @testable import SmartTubeIOSCore
 
-/// Every suite that makes a player the owner of the shared `RemoteCommandRegistry` runs under this parent.
+/// Suites that make a player the owner of `RemoteCommandRegistry.shared` run under this parent.
 @Suite(.serialized) enum NowPlayingSuites {}
 
 @MainActor
@@ -22,6 +22,10 @@ final class FakeNowPlayingCenter: NowPlayingInfoPublishing {
     var rate: Double? { number(MPNowPlayingInfoPropertyPlaybackRate) }
     var duration: Double? { number(MPMediaItemPropertyPlaybackDuration) }
     var chapterTitle: String? { nowPlayingInfo?[MPMediaItemPropertyAlbumTitle] as? String }
+}
+
+private final class NowPlayingReadyItem: AVPlayerItem {
+    override var status: AVPlayerItem.Status { .readyToPlay }
 }
 
 // MARK: - The published dictionary
@@ -93,16 +97,16 @@ extension NowPlayingSuites {
         private func makeOwner(
             video: Video = Video(id: "v", title: "Title", channelTitle: "Channel", duration: 900)
         ) -> (PlaybackViewModel, FakeNowPlayingCenter) {
-            let model = PlaybackViewModel()
+            let model = PlaybackViewModel(remoteCommands: RemoteCommandRegistry())
             let center = FakeNowPlayingCenter()
             model.nowPlayingCenter = center
             model.currentVideo = video
-            RemoteCommandRegistry.shared.install(owner: model.remoteCommandOwner) { [] }
+            model.remoteCommands.install(owner: model.remoteCommandOwner) { [] }
             return (model, center)
         }
 
         private func release(_ model: PlaybackViewModel) {
-            RemoteCommandRegistry.shared.release(owner: model.remoteCommandOwner)
+            model.remoteCommands.release(owner: model.remoteCommandOwner)
         }
 
         @Test func startPublishesMetadataLengthPositionAndPausedState() {
@@ -194,10 +198,29 @@ extension NowPlayingSuites {
             #expect(center.nowPlayingInfo == nil)
         }
 
+        @Test func reopeningAParkedVideoPublishesItsInfoAgain() {
+            let video = Video(id: "parked", title: "Parked", channelTitle: "Channel", duration: 300)
+            let (model, center) = makeOwner(video: video)
+            defer {
+                model.stop()
+                release(model)
+            }
+            model.audioSession = PlaybackAudioSession(driver: .init(configure: {}, setActive: { _ in }))
+            model.player.replaceCurrentItem(with: NowPlayingReadyItem(url: URL(fileURLWithPath: "/nonexistent/p.mp4")))
+            model.updateNowPlayingInfo()
+            model.stop()
+            #expect(model.parkedVideoId == video.id)
+            #expect(center.nowPlayingInfo == nil)
+            model.load(video: video, incognito: model.isIncognito)
+            #expect(model.parkedVideoId == nil)
+            #expect(center.nowPlayingInfo?[MPMediaItemPropertyTitle] as? String == "Parked")
+            #expect(center.duration == 300)
+        }
+
         @Test func onlyTheLockScreenOwnerWritesTheSharedInfo() {
             let (owner, center) = makeOwner()
             defer { release(owner) }
-            let other = PlaybackViewModel()
+            let other = PlaybackViewModel(remoteCommands: owner.remoteCommands)
             let otherCenter = FakeNowPlayingCenter()
             other.nowPlayingCenter = otherCenter
             other.currentVideo = Video(id: "s", title: "Short", channelTitle: "C", duration: 30)

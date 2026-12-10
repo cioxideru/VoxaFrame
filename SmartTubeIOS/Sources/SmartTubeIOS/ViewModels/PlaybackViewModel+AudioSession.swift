@@ -79,9 +79,7 @@ extension PlaybackViewModel {
             isPlaying = true
             audioPlaybackTask = nil
             if currentVideo?.isDownloaded == true { applyOfflineTranslation() }
-            #if canImport(UIKit)
             updateNowPlayingPlayback()
-            #endif
         }
     }
 }

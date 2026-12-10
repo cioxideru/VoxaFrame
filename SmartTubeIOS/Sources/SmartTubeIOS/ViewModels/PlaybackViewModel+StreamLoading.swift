@@ -234,7 +234,6 @@ extension PlaybackViewModel {
             "[loadAsync] start id=\(video.id) title=\(video.title) player.rate=\(self.player.rate) timeControlStatus=\(self.player.timeControlStatus.rawValue)"
         )
 
-        #if canImport(UIKit)
         // Seed the lock-screen Now Playing widget BEFORE the ~10 s network phase so
         // the user sees the title/channel on the lock screen immediately.
         // stop() calls setActive(false) which tears down the MediaRemote XPC connection;
@@ -242,7 +241,6 @@ extension PlaybackViewModel {
         // during which PlayerRemoteXPC reports err=-12860/-12785 and the widget is absent.
         setupRemoteCommandCenter()
         updateNowPlayingInfo()
-        #endif
 
     }
 
@@ -521,12 +519,10 @@ extension PlaybackViewModel {
         await loadAudioOnlyItemIfEnabled()
         guard await activatePlaybackAudioSession(), currentVideo?.id == video.id else { return }
 
-        #if canImport(UIKit)
         // Re-register lock screen commands before starting playback.
         // Commands are removed in suspend()/stop(); re-registering here
         // ensures they work when load() is called after a stop().
         setupRemoteCommandCenter()
-        #endif
         playerLog.notice(
             "[loadAsync] setting rate=\(self.settings.playbackSpeed) — player.timeControlStatus=\(self.player.timeControlStatus.rawValue) isAudioOnlyMode=\(self.isAudioOnlyMode)"
         )
@@ -536,8 +532,8 @@ extension PlaybackViewModel {
         )
         #if canImport(UIKit)
         UIApplication.shared.isIdleTimerDisabled = true
-        updateNowPlayingInfo()
         #endif
+        updateNowPlayingInfo()
         // Only reschedule the auto-hide timer when controls are already visible.
         // Calling scheduleControlsHide() unconditionally cancels any timer that
         // was started by a user tap during loading, extending the visible window

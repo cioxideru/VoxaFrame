@@ -31,9 +31,7 @@ extension PlaybackViewModel {
             seek(to: 0)
             requestAudioPlayback()
             showControls()
-            #if canImport(UIKit)
             updateNowPlayingPlayback()
-            #endif
             return
         }
         if isPlaying {
@@ -43,9 +41,7 @@ extension PlaybackViewModel {
             requestAudioPlayback()
         }
         showControls()
-        #if canImport(UIKit)
         updateNowPlayingPlayback()
-        #endif
     }
 
     /// Stops everything that could restart playback after a pause, whoever paused the player: our own

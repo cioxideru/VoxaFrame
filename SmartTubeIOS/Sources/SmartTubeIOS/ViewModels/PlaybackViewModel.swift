@@ -39,6 +39,8 @@ public final class PlaybackViewModel {
     @ObservationIgnored var offlineMedia: any OfflineMediaPreparing = OfflineMediaPreparer()
     /// Identifies this player's handlers in `RemoteCommandRegistry`.
     nonisolated let remoteCommandOwner = UUID()
+    /// The process-wide lock-screen command owner; tests pass their own so parallel suites do not compete.
+    nonisolated let remoteCommands: RemoteCommandRegistry
     /// Saved watch positions that streamed and downloaded playback resume from.
     @ObservationIgnored var videoStates: VideoStateStore = .shared
     /// The player's per-video translation toggle: `nil` follows Settings, `true` translates even
@@ -509,13 +511,27 @@ public final class PlaybackViewModel {
 
     let isShortsPlayer: Bool
 
-    public init(
+    public convenience init(
         api: InnerTubeAPI = InnerTubeAPI(),
         sponsorBlock: SponsorBlockService = SponsorBlockService(),
         deArrow: DeArrowService = DeArrowService(),
         settings: AppSettings = AppSettings(),
         isShortsPlayer: Bool = false
     ) {
+        self.init(
+            api: api, sponsorBlock: sponsorBlock, deArrow: deArrow, settings: settings, isShortsPlayer: isShortsPlayer,
+            remoteCommands: .shared)
+    }
+
+    init(
+        api: InnerTubeAPI = InnerTubeAPI(),
+        sponsorBlock: SponsorBlockService = SponsorBlockService(),
+        deArrow: DeArrowService = DeArrowService(),
+        settings: AppSettings = AppSettings(),
+        isShortsPlayer: Bool = false,
+        remoteCommands: RemoteCommandRegistry
+    ) {
+        self.remoteCommands = remoteCommands
         let player = AVPlayer()
         self.player = player
         self.api = api
@@ -580,9 +596,7 @@ public final class PlaybackViewModel {
         bufferedRangeObservers.forEach { $0.invalidate() }
         if let obs = audioSessionObserver { audioSessionNotificationCenter.removeObserver(obs) }
         if let obs = routeChangeObserver { NotificationCenter.default.removeObserver(obs) }
-        #if canImport(UIKit)
         releaseRemoteCommands()
-        #endif
     }
 
     // MARK: - Load video
