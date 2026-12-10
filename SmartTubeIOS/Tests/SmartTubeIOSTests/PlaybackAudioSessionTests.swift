@@ -199,6 +199,32 @@ struct PlaybackAudioSessionTests {
         await vm.audioPlaybackTask?.value
     }
 
+    @Test("A pause from outside our controls in the last second still syncs isPlaying")
+    @MainActor func externalPauseNearEnd() async {
+        let vm = PlaybackViewModel(isShortsPlayer: true)
+        vm.audioSession = PlaybackAudioSession(driver: AudioSessionDriverProbe().driver)
+        vm.player.replaceCurrentItem(with: AVPlayerItem(asset: AVMutableComposition()))
+        vm.beginPlaybackAudioSession()
+        #expect(await vm.activatePlaybackAudioSession())
+        vm.duration = 100
+        vm.currentTime = 99.5
+        vm.isPlaying = true
+
+        vm.player.pause()
+        vm.handlePlayerRateChange(0, timeControlStatus: .paused)
+        #expect(!vm.isPlaying)
+        #expect(vm.stallCount == 0)
+
+        // A player waiting for data in the last second is the natural end, not a stall.
+        vm.isPlaying = true
+        vm.handlePlayerRateChange(0, timeControlStatus: .waitingToPlayAtSpecifiedRate)
+        #expect(vm.isPlaying)
+        #expect(vm.stallCount == 0)
+
+        vm.stop()
+        await vm.audioPlaybackTask?.value
+    }
+
     @Test("Only a player waiting for data counts as stalled")
     func rateDropIsStallOnlyWhileWaiting() {
         #expect(PlaybackViewModel.rateDropIsStall(.waitingToPlayAtSpecifiedRate))

@@ -117,20 +117,21 @@ extension PlaybackViewModel {
         let nearEnd = self.duration > 0 && self.currentTime >= self.duration - 1.0
         let playerWentSilent =
             newRate == 0 && self.isPlaying && !self.isSwappingItem && !self.isHandlingAudioInterruption
-            && !nearEnd
-        if playerWentSilent {
+        if playerWentSilent, !Self.rateDropIsStall(timeControlStatus ?? player.timeControlStatus) {
+            // A pause from outside our controls, in the last second too: keep it, don't seek back and restart.
+            // A natural end lands here as well; the end notification still runs handlePlaybackEnd().
             self.isPlaying = false
-            guard Self.rateDropIsStall(timeControlStatus ?? player.timeControlStatus) else {
-                // A pause from outside our controls: keep it, don't seek back and restart.
-                playerLog.notice("[rateObserver] paused outside our controls — syncing isPlaying=false")
-                playbackDemand.pause()
-                cancelStallRecovery()
-                voiceOver.sync()
-                #if canImport(UIKit)
-                updateNowPlayingPlayback()
-                #endif
-                return
-            }
+            playerLog.notice("[rateObserver] paused outside our controls — syncing isPlaying=false")
+            playbackDemand.pause()
+            cancelStallRecovery()
+            voiceOver.sync()
+            #if canImport(UIKit)
+            updateNowPlayingPlayback()
+            #endif
+            return
+        }
+        if playerWentSilent, !nearEnd {
+            self.isPlaying = false
             playerLog.notice("[rateObserver] player.rate→0 while isPlaying=true — syncing isPlaying=false")
             let stalledItem = self.player.currentItem
             self.registerStall(on: stalledItem)
