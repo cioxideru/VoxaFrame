@@ -90,6 +90,8 @@ private struct GatedUploadSource: UploadFeedSource {
 @MainActor
 private final class SettingsBox {
     var settings = AppSettings()
+    /// The active account's identity; `nil` when signed out.
+    var account: String?
 }
 
 @MainActor
@@ -139,8 +141,9 @@ private struct Harness {
             sleep: { _ in throw CancellationError() })
         settings.settings.newUploadNotificationsEnabled = enabled
         let box = settings
+        box.account = signedIn ? "account-1|" : nil
         alerts.configure(
-            localSources: [local], accountSource: account, prepareAccount: { signedIn }, settings: { box.settings },
+            localSources: [local], accountSource: account, prepareAccount: { box.account }, settings: { box.settings },
             playbackYielding: { yielding })
     }
 }
@@ -339,7 +342,7 @@ struct NewUploadAlertsTests {
         let (release, releaseContinuation) = AsyncStream<Void>.makeStream()
         let slow = GatedUploadSource(feed: [video("b"), video("a")], entered: fetchingContinuation, release: release)
         harness.alerts.configure(
-            localSources: [slow], accountSource: nil, prepareAccount: { false },
+            localSources: [slow], accountSource: nil, prepareAccount: { nil },
             settings: { [box = harness.settings] in box.settings }, playbackYielding: { false })
         let alerts = harness.alerts
         let running = Task { await alerts.check(.background) }
@@ -387,6 +390,40 @@ struct NewUploadAlertsTests {
         #expect(await Task { await alerts.check(.background) }.value == 0)
         #expect(harness.poster.attempted.isEmpty)
         #expect(await harness.store.current().pending.map(\.video.id) == ["b"])
+    }
+
+    @Test("a queued subscription alert is dropped after sign-out; a followed channel's is kept")
+    func queuedAccountAlertDroppedOnSignOut() async throws {
+        let harness = try Harness(signedIn: true)
+        await harness.alerts.check(.enabled)
+        harness.local.set([video("b"), video("a")])
+        harness.account.set([video("s2", channel: "UC2"), video("s1", channel: "UC2")])
+        harness.poster.setOutcome { _ in false }
+        await harness.alerts.check(.background)
+        #expect(await harness.store.current().pending.map(\.video.id) == ["b", "s2"])
+
+        harness.settings.account = nil
+        harness.poster.setOutcome(nil)
+        await harness.alerts.check(.background)
+        #expect(harness.poster.posted == ["b"])
+        #expect(await harness.store.current().pending.isEmpty)
+    }
+
+    @Test("a queued subscription alert is dropped when another account or channel becomes active")
+    func queuedAccountAlertDroppedOnSwitch() async throws {
+        let harness = try Harness(signedIn: true)
+        await harness.alerts.check(.enabled)
+        harness.account.set([video("s2", channel: "UC2"), video("s1", channel: "UC2")])
+        harness.poster.setOutcome { _ in false }
+        await harness.alerts.check(.background)
+        #expect(await harness.store.current().pending.map(\.account) == ["account-1|"])
+
+        harness.settings.account = "account-1|brand-channel"
+        harness.account.set([video("s2", channel: "UC2"), video("s1", channel: "UC2")])
+        harness.poster.setOutcome(nil)
+        await harness.alerts.check(.background)
+        #expect(harness.poster.posted.isEmpty)
+        #expect(await harness.store.current().pending.isEmpty)
     }
 
     @Test("notification content groups by channel and opens the video")

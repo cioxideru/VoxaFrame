@@ -153,8 +153,9 @@ public final class NewUploadAlerts {
 
     private var localSources: [any UploadFeedSource] = []
     private var accountSource: (any UploadFeedSource)?
-    /// Brings the account session up to date and returns whether it is signed in.
-    private var prepareAccount: @MainActor () async -> Bool = { false }
+    /// Brings the account session up to date and returns the active account's identity (account
+    /// and Brand Account channel), or `nil` when signed out.
+    private var prepareAccount: @MainActor () async -> String? = { nil }
     private var settings: @MainActor () -> AppSettings = { AppSettings() }
     private var playbackYielding: @MainActor () -> Bool = { false }
     private let poster: any UploadNotificationPosting
@@ -186,7 +187,7 @@ public final class NewUploadAlerts {
 
     /// Production wiring, from the app entry before launch finishes.
     public func configure(
-        api: InnerTubeAPI, settings: SettingsStore, prepareAccount: @escaping @MainActor () async -> Bool
+        api: InnerTubeAPI, settings: SettingsStore, prepareAccount: @escaping @MainActor () async -> String?
     ) {
         configure(
             localSources: [FollowedChannelsUploadSource(api: api), RSSChannelFeedsUploadSource()],
@@ -196,7 +197,7 @@ public final class NewUploadAlerts {
 
     func configure(
         localSources: [any UploadFeedSource], accountSource: (any UploadFeedSource)?,
-        prepareAccount: @escaping @MainActor () async -> Bool, settings: @escaping @MainActor () -> AppSettings,
+        prepareAccount: @escaping @MainActor () async -> String?, settings: @escaping @MainActor () -> AppSettings,
         playbackYielding: @escaping @MainActor () -> Bool
     ) {
         self.localSources = localSources
@@ -312,21 +313,23 @@ public final class NewUploadAlerts {
             return 0
         }
 
-        var sources = localSources
-        if let accountSource, await prepareAccount() { sources.append(accountSource) }
-        var feeds: [[Video]] = []
-        for source in sources {
+        let account = accountSource == nil ? nil : await prepareAccount()
+        var sources: [(source: any UploadFeedSource, account: String?)] = localSources.map { ($0, nil) }
+        if let accountSource, let account { sources.append((accountSource, account)) }
+        var feeds: [NewUploadDetector.Feed] = []
+        for (source, account) in sources {
             guard !Task.isCancelled else { return 0 }
-            feeds.append(await source.latestUploads())
+            feeds.append(.init(videos: await source.latestUploads(), account: account))
         }
         // A cancelled or switched-off check changes nothing; the next one sees the same videos.
-        let current = await store.current()
+        var current = await store.current()
         guard shouldContinue else { return 0 }
-        let result = NewUploadDetector.evaluate(feeds: feeds, state: current, now: now())
+        current.dropPending(notFrom: account)
+        let result = NewUploadDetector.evaluate(sources: feeds, state: current, now: now())
         await store.replace(with: result.state)
         let delivered = await deliver(result.state.pending)
         uploadLog.notice(
-            "checked \(feeds.map(\.count).reduce(0, +), privacy: .public) uploads from \(feeds.count, privacy: .public) sources, detected \(result.toNotify.count, privacy: .public), delivered \(delivered, privacy: .public)"
+            "checked \(feeds.map(\.videos.count).reduce(0, +), privacy: .public) uploads from \(feeds.count, privacy: .public) sources, detected \(result.toNotify.count, privacy: .public), delivered \(delivered, privacy: .public)"
         )
         return delivered
     }

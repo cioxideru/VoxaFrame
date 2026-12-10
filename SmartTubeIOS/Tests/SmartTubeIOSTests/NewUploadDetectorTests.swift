@@ -138,6 +138,24 @@ struct NewUploadDetectorTests {
         #expect(state.pending.isEmpty)
     }
 
+    @Test("subscription alerts are queued with their account and dropped when it is no longer active")
+    func pendingAccount() {
+        var state = NewUploadDetector.evaluate(
+            sources: [
+                .init(videos: [video("n")]),
+                .init(videos: [video("n"), video("s", channel: "UC2")], account: "acct"),
+            ],
+            state: seeded(["UC1": ["a"], "UC2": ["z"]]), now: now
+        ).state
+        #expect(state.pending.map(\.account) == [nil, "acct"])
+        state.dropPending(notFrom: "acct")
+        #expect(state.pending.count == 2)
+        state.dropPending(notFrom: "other")
+        #expect(state.pending.map(\.video.id) == ["n"])
+        state.dropPending(notFrom: nil)
+        #expect(state.pending.map(\.video.id) == ["n"])
+    }
+
     @Test("the queue keeps only the newest undelivered notifications")
     func pendingCap() {
         let old = (0..<NewUploadDetector.maxPending).map { SeenUploads.Pending(video: video("p\($0)")) }

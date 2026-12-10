@@ -65,10 +65,11 @@ struct AppEntry: App {
         NewUploadAlerts.shared.configure(api: api, settings: settingsStore) {
             // A background launch has no view to hand the token to the API: do it here.
             await authService.refreshIfNeeded()
-            guard authService.isSignedIn, let token = authService.accessToken else { return false }
+            guard authService.isSignedIn, let token = authService.accessToken else { return nil }
             await api.setAuthToken(token)
             await api.setSAPISID(authService.sapisid)
-            return true
+            // Account plus Brand Account channel: queued subscription alerts belong to this pair.
+            return "\(authService.gaiaId ?? "account")|\(authService.activePageId ?? "")"
         }
         #endif
         let homeViewModel = HomeViewModel(api: api)

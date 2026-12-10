@@ -25,10 +25,14 @@ public struct SeenUploads: Codable, Equatable, Sendable {
         public var video: Video
         /// Failed submissions so far.
         public var attempts: Int
+        /// The signed-in account (and channel) whose subscriptions produced it; `nil` for
+        /// followed channels and RSS feeds. Dropped once that account is no longer the active one.
+        public var account: String?
 
-        public init(video: Video, attempts: Int = 0) {
+        public init(video: Video, attempts: Int = 0, account: String? = nil) {
             self.video = video
             self.attempts = attempts
+            self.account = account
         }
     }
 
@@ -51,6 +55,13 @@ public struct SeenUploads: Codable, Equatable, Sendable {
         channels = (try? container.decodeIfPresent([String: Channel].self, forKey: .channels)) ?? [:]
         lastCheck = try? container.decodeIfPresent(Date.self, forKey: .lastCheck)
         pending = (try? container.decodeIfPresent([Pending].self, forKey: .pending)) ?? []
+    }
+
+    /// Drops queued alerts that came from an account other than `activeAccount` (sign-out, an
+    /// account switch or a Brand Account switch), so one account's subscriptions are never
+    /// announced to another.
+    public mutating func dropPending(notFrom activeAccount: String?) {
+        pending.removeAll { $0.account != nil && $0.account != activeAccount }
     }
 
     /// The notification for `videoID` was submitted.
@@ -106,13 +117,31 @@ public enum NewUploadDetector {
         !video.isShort && !video.isLive && !video.isUpcoming
     }
 
+    /// Uploads from one source; `account` identifies the signed-in account for its subscriptions.
+    public struct Feed: Sendable {
+        public var videos: [Video]
+        public var account: String?
+
+        public init(videos: [Video], account: String? = nil) {
+            self.videos = videos
+            self.account = account
+        }
+    }
+
+    /// Sources without an account (followed channels and RSS feeds).
+    public static func evaluate(
+        feeds: [[Video]], state: SeenUploads, now: Date, limit: Int = maxNotificationsPerCheck
+    ) -> Result {
+        evaluate(sources: feeds.map { Feed(videos: $0) }, state: state, now: now, limit: limit)
+    }
+
     /// - Parameters:
-    ///   - feeds: freshly fetched uploads per source, each newest first. An empty or failed feed
+    ///   - sources: freshly fetched uploads per source, each newest first. An empty or failed feed
     ///     changes nothing, so a network error never counts as a baseline.
     ///   - state: what earlier checks remembered.
     ///   - now: the check time; stored as `lastCheck` and used for `maxAge`.
     public static func evaluate(
-        feeds: [[Video]], state: SeenUploads, now: Date, limit: Int = maxNotificationsPerCheck
+        sources: [Feed], state: SeenUploads, now: Date, limit: Int = maxNotificationsPerCheck
     ) -> Result {
         var next = state
         next.lastCheck = now
@@ -120,8 +149,9 @@ public enum NewUploadDetector {
         var handled = Set<String>()
         var fetched: [String: [String]] = [:]
         var toNotify: [Video] = []
+        var accounts: [String: String] = [:]
 
-        for video in feeds.joined() {
+        for (video, account) in sources.flatMap({ feed in feed.videos.map { ($0, feed.account) } }) {
             guard !video.id.isEmpty, let key = channelKey(for: video), handled.insert(video.id).inserted else {
                 continue
             }
@@ -131,6 +161,7 @@ public enum NewUploadDetector {
             else { continue }
             if let published = video.publishedAt, now.timeIntervalSince(published) > maxAge { continue }
             toNotify.append(video)
+            if let account { accounts[video.id] = account }
         }
 
         for (key, ids) in fetched {
@@ -143,7 +174,7 @@ public enum NewUploadDetector {
                 next.channels.count - maxChannels)
             for (key, _) in drop { next.channels.removeValue(forKey: key) }
         }
-        next.pending += toNotify.map { SeenUploads.Pending(video: $0) }
+        next.pending += toNotify.map { SeenUploads.Pending(video: $0, account: accounts[$0.id]) }
         if next.pending.count > maxPending { next.pending.removeFirst(next.pending.count - maxPending) }
         return Result(toNotify: toNotify, state: next)
     }
