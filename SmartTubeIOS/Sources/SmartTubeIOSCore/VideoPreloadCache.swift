@@ -268,6 +268,9 @@ public actor VideoPreloadCache {
         drainQueue()
     }
 
+    /// Whether the last reported path can carry traffic; true before the first report (stall recovery, PLAN-0057).
+    public var isNetworkPathUsable: Bool { currentPath?.isSatisfied ?? true }
+
     /// Maximum concurrent prefetch workers for the current network path.
     /// Returns 0 when offline — new prefetches are paused but in-flight tasks continue.
     var networkCap: Int {  // internal for tests

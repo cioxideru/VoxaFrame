@@ -73,8 +73,10 @@ struct SharedConnectivityTests {
         let connectivity = FakeConnectivity()
         let cache = VideoPreloadCache(connectivity: connectivity)
         #expect(await cache.networkCap == VideoPreloadCache.maxWorkersWiFi)
+        #expect(await cache.isNetworkPathUsable)
         connectivity.send(ConnectivityPath(isSatisfied: false))
         try await eventually { await cache.networkCap == 0 }
+        #expect(await !cache.isNetworkPathUsable)
         connectivity.send(ConnectivityPath(isSatisfied: true, isExpensive: true))
         try await eventually { await cache.networkCap == VideoPreloadCache.maxWorkersCellular }
         #expect(await cache.allowedPrefetchDataTypes == ["playerInfo", "nextInfo", "sponsorSegments"])
