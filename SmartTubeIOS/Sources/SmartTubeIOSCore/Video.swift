@@ -244,7 +244,12 @@ public extension Video {
 
     /// Fallbacks after `maxResThumbnailURL`: hq720 (1280×720, 16:9) → standard chain.
     var highResThumbnailFallbackURLs: [URL] {
-        [URL(string: "https://i.ytimg.com/vi/\(id)/hq720.jpg")].compactMap { $0 } + thumbnailFallbackURLs
+        [hq720ThumbnailURL].compactMap { $0 } + thumbnailFallbackURLs
+    }
+
+    /// 1280×720 (16:9); missing for some older videos (404).
+    var hq720ThumbnailURL: URL? {
+        URL(string: "https://i.ytimg.com/vi/\(id)/hq720.jpg")
     }
 
     /// Portrait (9:16) thumbnail used for Shorts cards.
