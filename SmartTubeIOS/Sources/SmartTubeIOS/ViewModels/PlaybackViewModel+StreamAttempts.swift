@@ -384,10 +384,7 @@ extension PlaybackViewModel {
                 }
             }
         }
-        if let pos = savedPositionToRestore, pos > 0 {
-            savedPositionToRestore = nil
-            seek(to: pos)
-        }
+        seekToSavedPositionIfNeeded()
         loadAudioTracks(from: item)
         needsQuickStartup = false
         isLoading = false

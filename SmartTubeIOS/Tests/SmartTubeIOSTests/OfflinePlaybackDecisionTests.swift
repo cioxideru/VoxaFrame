@@ -40,7 +40,7 @@ final class OfflineDecisionURLProtocol: URLProtocol {
 }
 
 /// Keeps saved-video playback away from the shared coordinator and its network source.
-private struct NoStoredSponsorSegments: OfflineSponsorSegmentProviding {
+struct NoStoredSponsorSegments: OfflineSponsorSegmentProviding {
     // swiftlint:disable:next async_without_await
     func sponsorSegmentsForPlayback(videoID: String) async -> OfflineSponsorSegments? { nil }
 }

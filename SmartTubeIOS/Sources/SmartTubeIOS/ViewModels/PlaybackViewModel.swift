@@ -37,6 +37,8 @@ public final class PlaybackViewModel {
     @ObservationIgnored var offlineSponsorLookupID: String?
     @ObservationIgnored var offlineTranslationTask: Task<Void, Never>?
     @ObservationIgnored var offlineMedia: any OfflineMediaPreparing = OfflineMediaPreparer()
+    /// Saved watch positions that streamed and downloaded playback resume from.
+    @ObservationIgnored var videoStates: VideoStateStore = .shared
     /// The player's per-video translation toggle: `nil` follows Settings, `true` translates even
     /// when a matching audio track exists, `false` keeps this video untranslated.
     var voiceOverOverride: Bool?
