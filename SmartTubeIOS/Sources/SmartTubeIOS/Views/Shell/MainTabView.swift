@@ -83,6 +83,9 @@ struct MainTabView: View {
                 shellFrame = $0
             }
             .background(TabBarConfigurator(disableLiquidGlass: store.settings.disableLiquidGlass))
+            .onChange(of: store.settings.miniPlayerEnabled, initial: true) { _, enabled in
+                playerState.miniPlayerEnabled = enabled
+            }
             .environment(searchVM)
             // A compact width, or the setting turned off, hides the Queue tab: keep the user on the queue,
             // as Library › Queue.

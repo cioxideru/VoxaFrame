@@ -67,7 +67,10 @@ extension PlayerStateStore {
             vm.updateNowPlayingInfo()
             minimize(reason: "pip-did-start")
         } else if presentation == .pictureInPicture {
-            presentation = .miniPlayer
+            switch MiniPlayerPolicy.afterPictureInPictureEnds(miniPlayerEnabled: miniPlayerEnabled) {
+            case .minimize: presentation = .miniPlayer
+            case .close: stop()
+            }
         }
     }
 
