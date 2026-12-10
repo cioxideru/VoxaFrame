@@ -34,6 +34,10 @@ public actor InnerTubeAPI {
     /// SAPISID cookie value from YouTube.com web session (set via OAuthLogin/MergeSession).
     /// Used by postWebCreator to compute SAPISIDHASH for WEB_CREATOR requests on www.youtube.com.
     var sapisid: String?
+    /// The last `setSession` revision applied.
+    var sessionRevision = 0
+    /// Progress from the account's History, filling channel videos that came without YouTube's own (PLAN-0058).
+    var channelHistoryProgress = HistoryProgressCache()
     /// Selected Brand Account, sent as `X-Goog-Pageid` on authenticated requests.
     let activeChannel: ActiveChannel
 
@@ -324,6 +328,25 @@ public actor InnerTubeAPI {
         tubeLog.notice("setSAPISID: \(msg, privacy: .public)")
         self.sapisid = value
     }
+
+    /// Publishes the account's OAuth token and web-session SAPISID together. `revision` grows with every change on
+    /// the caller's side; an older revision that arrives late (two hops scheduled out of order) is ignored, so a
+    /// launch cannot leave a signed-in token without its SAPISID or a signed-out API with a SAPISID (PLAN-0058).
+    /// A new sign-in or a sign-out drops the History progress cached for channel pages.
+    public func setSession(token: String?, sapisid: String?, revision: Int) {
+        guard revision > sessionRevision else {
+            tubeLog.notice("setSession: stale revision \(revision, privacy: .public) ignored")
+            return
+        }
+        sessionRevision = revision
+        let previousSession = signInSession
+        setAuthToken(token)
+        setSAPISID(token == nil ? nil : sapisid)
+        if token == nil || signInSession != previousSession { channelHistoryProgress.reset() }
+    }
+
+    /// The SAPISID a request may sign with: only while signed in.
+    var webSessionSAPISID: String? { authToken == nil ? nil : sapisid }
 
     /// Returns whether the SAPISID cookie is currently set.
     /// Used by callers in other modules to avoid redundant recovery attempts.
