@@ -59,7 +59,7 @@ public struct PlaylistView: View {
         }
         #endif
         .alert("Error", isPresented: .constant(vm.error != nil), presenting: vm.error) { _ in
-            Button("Try Again") { vm.load(playlistId: playlistId) }
+            Button("Try Again") { vm.retryAfterError(playlistId: playlistId) }
             Button("Dismiss", role: .cancel) { vm.error = nil }
         } message: { err in
             Text(err.localizedDescription)

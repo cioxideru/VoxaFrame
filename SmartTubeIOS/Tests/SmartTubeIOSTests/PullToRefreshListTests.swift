@@ -97,6 +97,25 @@ struct PullToRefreshListTests {
         #expect(vm.videoGroups.first?.nextPageToken == "n2")
     }
 
+    @Test("A failed History refresh keeps the loaded account history and reports the error")
+    func failedHistoryRefreshKeepsList() async throws {
+        let mock = MockInnerTubeAPI()
+        mock.historyResult = VideoGroup(title: "History", videos: [makeVideo("acct_000001")], nextPageToken: "p2")
+        let vm = BrowseViewModel(
+            api: mock, initialSection: BrowseSection(type: .history),
+            localHistory: LocalWatchHistoryStore(
+                defaults: try #require(UserDefaults(suiteName: "pull-refresh-\(UUID().uuidString)"))))
+        await vm.updateAuthToken("token")
+        await waitForTasks(until: { vm.loadedAt != nil && !vm.isLoading })
+        mock.errorToThrow = RefreshFailure()
+
+        await vm.refresh()
+
+        #expect(vm.error is RefreshFailure)
+        #expect(vm.videoGroups.first?.videos.map(\.id) == ["acct_000001"])
+        #expect(vm.videoGroups.first?.nextPageToken == "p2")
+    }
+
     @Test("A playlist refresh keeps its videos until the first page replaces them")
     func playlistRefreshKeepsVideosUntilSwap() async {
         let mock = MockInnerTubeAPI()
@@ -131,6 +150,24 @@ struct PullToRefreshListTests {
 
         #expect(vm.error is RefreshFailure)
         #expect(vm.videos.map(\.id) == ["old_0000001"])
+    }
+
+    @Test("Try Again after a failed playlist refresh clears the error and loads again over the list")
+    func playlistRetryAfterFailedRefresh() async {
+        let mock = MockInnerTubeAPI()
+        mock.playlistVideosResult = VideoGroup(title: "Playlist", videos: [makeVideo("old_0000001")])
+        let vm = PlaylistViewModel(api: mock, queueLoader: NoQueueLoader())
+        await vm.refresh(playlistId: "PL1")
+        mock.errorToThrow = RefreshFailure()
+        await vm.refresh(playlistId: "PL1")
+        mock.errorToThrow = nil
+        mock.playlistVideosResult = VideoGroup(title: "Playlist", videos: [makeVideo("new_0000001")])
+
+        vm.retryAfterError(playlistId: "PL1")
+
+        #expect(vm.error == nil)
+        #expect(vm.videos.map(\.id) == ["old_0000001"])
+        await waitForTasks(until: { vm.videos.map(\.id) == ["new_0000001"] })
     }
 
     @Test("Opening another playlist does not show the previous one's videos")

@@ -112,6 +112,13 @@ public final class PlaylistViewModel {
         await fetchTask?.value
     }
 
+    /// Try Again after an error: clears it and reloads through the refresh path, which keeps the videos on screen
+    /// (a plain `load` returns early while the list is not empty).
+    public func retryAfterError(playlistId: String) {
+        error = nil
+        load(playlistId: playlistId, refresh: true)
+    }
+
     public func loadMoreIfNeeded(lastVideo: Video) {
         guard let last = videos.last, last.id == lastVideo.id,
             nextPageToken != nil, !isLoading

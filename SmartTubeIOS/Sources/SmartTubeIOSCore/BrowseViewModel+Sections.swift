@@ -106,6 +106,10 @@ extension BrowseViewModel {
             do {
                 remote = try await api.fetchHistory()
             } catch {
+                // Pull to refresh over a shown list keeps it and reports the error; a first load falls back.
+                if !keepingLoadedPages, !Task.isCancelled, videoGroups.contains(where: { !$0.videos.isEmpty }) {
+                    throw error
+                }
                 if !Task.isCancelled {
                     browseLog.error(
                         "History: account history failed, showing on-device history: \(ViewModelLogger.errorSummary(error))"
