@@ -48,10 +48,16 @@ public enum OfflineSizes {
         while !FileManager.default.fileExists(atPath: probe.path), probe.pathComponents.count > 1 {
             probe.deleteLastPathComponent()
         }
+        #if os(tvOS)
+        // tvOS has no important-usage capacity; its plain capacity is the closest reading.
+        let keys: Set<URLResourceKey> = [.volumeAvailableCapacityKey]
+        guard let values = try? probe.resourceValues(forKeys: keys) else { return nil }
+        #else
         let keys: Set<URLResourceKey> = [.volumeAvailableCapacityForImportantUsageKey, .volumeAvailableCapacityKey]
         guard let values = try? probe.resourceValues(forKeys: keys) else { return nil }
         // Important usage counts space the system can purge for a download the person asked for.
         if let important = values.volumeAvailableCapacityForImportantUsage, important > 0 { return important }
+        #endif
         return values.volumeAvailableCapacity.map(Int64.init)
     }
 
