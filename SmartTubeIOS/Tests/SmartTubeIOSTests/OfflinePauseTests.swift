@@ -87,8 +87,11 @@ struct OfflineCoordinatorPauseTests {
 
         // Pausing the running one frees its slot, but the paused queued job still waits.
         coordinator.pause(first)
-        #expect(await wait { coordinator.snapshot.jobs.first?.isPaused == true })
-        #expect(transport.pausedAttempts.contains(first.attempt))
+        // The manifest records the pause first; the transport hears of it right after.
+        #expect(
+            await wait {
+                coordinator.snapshot.jobs.first?.isPaused == true && transport.pausedAttempts.contains(first.attempt)
+            })
         #expect(coordinator.snapshot.jobs.first?.state == .downloading)
         #expect(coordinator.snapshot.jobs.last?.state == .queued)
         #expect(transport.startOrder == [first.attempt])
@@ -163,10 +166,13 @@ struct OfflineCoordinatorPauseTests {
         #expect(await wait { coordinator.snapshot.jobs.first?.state == .downloading })
         let job = try #require(coordinator.snapshot.jobs.first)
 
+        // A stale pause in the transport (as an earlier build could leave one) must not survive recovery.
+        await transport.setPaused(job.attempt, paused: true)
         writes.fail = true
         coordinator.pause(job)
         #expect(await wait { coordinator.persistenceBlocked })
-        #expect(transport.pausedAttempts == [job.attempt])
+        // The pause is written first: a failed write never reaches the transport.
+        #expect(transport.pauseChanges.count == 1)
         #expect(coordinator.snapshot.jobs.first?.isPaused == false)
 
         writes.fail = false

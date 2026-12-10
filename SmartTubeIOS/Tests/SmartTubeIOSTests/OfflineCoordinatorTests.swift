@@ -48,11 +48,19 @@ final class OfflineFakeTransport: OfflineTransporting, @unchecked Sendable {
     var pausedAttempts: Set<UUID> { lock.withLock { paused } }
     /// Every pause change with the yielding state it arrived under, in order.
     var pauseChanges: [PauseChange] { lock.withLock { pauseLog } }
-    func setPaused(_ attempt: UUID, paused isPaused: Bool) {
+    private var pauseHook: (@Sendable (UUID) async -> OfflinePauseOutcome)?
+    /// What pausing returns; by default the transfer is held in place, as an HLS package would be.
+    var onPause: (@Sendable (UUID) async -> OfflinePauseOutcome)? {
+        get { lock.withLock { pauseHook } }
+        set { lock.withLock { pauseHook = newValue } }
+    }
+    func setPaused(_ attempt: UUID, paused isPaused: Bool) async -> OfflinePauseOutcome {
         lock.withLock {
             if isPaused { paused.insert(attempt) } else { paused.remove(attempt) }
             pauseLog.append(PauseChange(attempt: attempt, paused: isPaused, whileYielding: yielding))
         }
+        guard isPaused, let hook = onPause else { return .held }
+        return await hook(attempt)
     }
     func setPausedAttempts(_ attempts: Set<UUID>) {
         lock.withLock {

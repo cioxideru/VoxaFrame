@@ -196,6 +196,15 @@ public final class OfflineCoordinator {
                     savedVideoSizes: receipt.savedVideoSizes))
             transport.acknowledge(receipt.attempt)
         }
+        // A pause is written before its task is parked: a process that ended between the two left a paused
+        // `.downloading` job with resume data but maybe no complete range. Its attempt continues from that data.
+        for job in snapshot.jobs
+        where job.isPaused && [.resolving, .downloading].contains(job.state) && !active.contains(job.attempt)
+            && FileManager.default.fileExists(
+                atPath: OfflineTransferReceipt.resumeDataLocation(job.attempt, in: store.directory).path)
+        {
+            kept[job.attempt] = max(kept[job.attempt] ?? 0, job.bytes?.done ?? 0)
+        }
         return kept
     }
     func retryStorage() {
@@ -401,8 +410,6 @@ public final class OfflineCoordinator {
             case .failed(let attempt, let reason):
                 apply(try await store.update(attempt: attempt, state: .failed, error: reason))
                 transport.acknowledge(attempt)
-            case .parked(let attempt):
-                try await requeueParked(attempt)
             case .drained(let identifier):
                 drainedSessions.insert(identifier)
                 finishBackgroundEvents(identifier)

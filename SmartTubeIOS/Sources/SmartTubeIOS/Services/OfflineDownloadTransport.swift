@@ -10,9 +10,6 @@ enum OfflineTransferEvent: Sendable {
     case finished(UUID, URL, systemPackage: Bool, savedVideoSizes: [OfflineVideoSize]? = nil)
     case failed(UUID, String)
     case drained(String)
-    /// A paused direct file stopped its task on purpose: complete ranges stay in `<attempt>.mp4` and the unfinished
-    /// request's resume data in `<attempt>.resume` when the server allowed it. The next start continues from them.
-    case parked(UUID)
 }
 
 protocol OfflineTransporting: Sendable {
@@ -22,8 +19,10 @@ protocol OfflineTransporting: Sendable {
     func cancel(_ attempt: UUID) async
     func acknowledge(_ attempt: UUID)
     func setYielding(_ yielding: Bool) async
-    /// Holds one attempt's transfer suspended until resumed; playback yielding never resumes a paused attempt.
-    func setPaused(_ attempt: UUID, paused: Bool) async
+    /// Holds one attempt's transfer until resumed; playback yielding never resumes a paused attempt. Pausing a
+    /// running direct file parks it: it returns only after resume data is on disk and the cancelled task's
+    /// completion has been handled, so the caller can requeue the job without racing that callback.
+    @discardableResult func setPaused(_ attempt: UUID, paused: Bool) async -> OfflinePauseOutcome
     /// Replaces every pause with `attempts` (the durable paused jobs) and suspends or resumes tasks to match.
     func setPausedAttempts(_ attempts: Set<UUID>) async
     func setForeground(_ foreground: Bool)
@@ -58,7 +57,7 @@ final class OfflineDownloadTransport: NSObject, OfflineTransporting, URLSessionD
     private var pausedAttempts: Set<UUID> = []
     private var stagingErrors: [UUID: String] = [:]
     /// Paused direct files whose task is being cancelled for resume data; their completion is not a failure.
-    private var parkedAttempts: Set<UUID> = []
+    private let parking = OfflineParkingLedger()
     /// Attempts continuing from resume data, with the fresh request to fall back to if that fails.
     private var resumedFromData: [UUID: URLRequest] = [:]
 
@@ -466,7 +465,7 @@ extension OfflineDownloadTransport {
         }
     }
 
-    func setPaused(_ attempt: UUID, paused: Bool) async {
+    func setPaused(_ attempt: UUID, paused: Bool) async -> OfflinePauseOutcome {
         completionLock.withLock {
             if paused { pausedAttempts.insert(attempt) } else { pausedAttempts.remove(attempt) }
         }
@@ -474,21 +473,7 @@ extension OfflineDownloadTransport {
         // A direct file is parked: its unfinished request becomes resume data on disk, so a relaunch that loses the
         // system task loses nothing already fetched. HLS packages have no resume data and are suspended instead.
         let downloads = tasks.compactMap { $0 as? URLSessionDownloadTask }
-        if paused, !downloads.isEmpty {
-            completionLock.withLock { _ = parkedAttempts.insert(attempt) }
-            for download in downloads {
-                if let data = await download.cancelByProducingResumeData() {
-                    do {
-                        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-                        try data.write(to: Self.resumeDataURL(attempt, in: directory), options: .atomic)
-                    } catch {
-                        offlineTransportLog.error(
-                            "Could not keep resume data: \(error.localizedDescription, privacy: .public)")
-                    }
-                }
-            }
-            return
-        }
+        if paused, !downloads.isEmpty { return await park(attempt, downloads) }
         completionLock.withLock {
             // A later call wins: act only while the recorded intent still matches this one.
             guard pausedAttempts.contains(attempt) == paused else { return }
@@ -497,6 +482,30 @@ extension OfflineDownloadTransport {
                 if !paused, !pressureYielding, task.state == .suspended { task.resume() }
             }
         }
+        return .held
+    }
+
+    /// Cancel for resume data, persist it, then wait for the cancelled task's completion. Resume data survives
+    /// only when the result is `.parked`; a cancel or a normal finish meanwhile removes it.
+    private func park(_ attempt: UUID, _ downloads: [URLSessionDownloadTask]) async -> OfflinePauseOutcome {
+        let resumeURL = Self.resumeDataURL(attempt, in: directory)
+        var outcome = OfflinePauseOutcome.held
+        for download in downloads {
+            parking.begin(attempt)
+            let data = await download.cancelByProducingResumeData()
+            if let data, !completionLock.withLock({ cancelledAttempts.contains(attempt) }) {
+                do {
+                    try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+                    try data.write(to: resumeURL, options: .atomic)
+                } catch {
+                    offlineTransportLog.error(
+                        "Could not keep resume data: \(error.localizedDescription, privacy: .public)")
+                }
+            }
+            outcome = await parking.wait(attempt)
+        }
+        if outcome != .parked { try? FileManager.default.removeItem(at: resumeURL) }
+        return outcome
     }
 
     /// Where a parked attempt's resume data lives; named by the attempt so library removal deletes it with the job.
@@ -504,15 +513,12 @@ extension OfflineDownloadTransport {
         OfflineTransferReceipt.resumeDataLocation(attempt, in: directory)
     }
 
-    /// The completion of a task cancelled for parking: keep the staged ranges, report `.parked`, no failure.
-    /// A task that finished on its own before the cancel took effect is not parked and completes normally.
+    /// The completion of a task cancelled for parking: keep the staged ranges and report nothing; `park` returns
+    /// `.parked`. A cancel by the person meanwhile, or a task that finished on its own, completes the ordinary way:
+    /// a cancelled attempt's staged files are discarded there and `park` removes its resume data.
     private func completeParking(_ id: UUID, error: Error?) -> Bool {
-        let parked = completionLock.withLock { parkedAttempts.remove(id) != nil }
-        guard parked else { return false }
-        guard (error as? URLError)?.code == .cancelled else {
-            try? FileManager.default.removeItem(at: Self.resumeDataURL(id, in: directory))
-            return false
-        }
+        let cancelled = completionLock.withLock { cancelledAttempts.contains(id) }
+        guard parking.complete(id, error: error, cancelled: cancelled) == .parked else { return false }
         nextChunks[id] = nil
         finished[id] = nil
         stagingErrors[id] = nil
@@ -522,7 +528,6 @@ extension OfflineDownloadTransport {
             retainedAttempts.remove(id)
             resumedFromData[id] = nil
         }
-        continuation.yield(.parked(id))
         return true
     }
 

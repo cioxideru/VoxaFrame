@@ -13,15 +13,29 @@ extension OfflineCoordinator {
             } catch { blockPersistence(error) }
         }
     }
-    /// Holds a job where it is: a running transfer is suspended with its partial data, a queued job is not started.
-    /// Playback yielding (PLAN-0020) never resumes it; only `resume` does.
+    /// Holds a job where it is. One order, one owner: the pause is written to the manifest first; then the
+    /// transport parks a running direct file (resume data on disk, its cancelled task's completion handled) or
+    /// suspends anything else; only then is a parked job requeued. A failed write leaves the transfer untouched.
+    /// Playback yielding (PLAN-0020) never resumes a paused job; only `resume` does.
     func pause(_ job: OfflineJob) {
         guard !persistenceBlocked else { return }
         Task {
-            // The transport learns first, so a resolver finishing meanwhile starts the transfer suspended.
-            await transport.setPaused(job.attempt, paused: true)
             do {
                 apply(try await store.setPaused(id: job.id, paused: true))
+            } catch {
+                blockPersistence(error)
+                return
+            }
+            guard let current = snapshot.jobs.first(where: { $0.id == job.id }), current.isPaused,
+                OfflineSizes.isActive(current)
+            else { return }
+            let outcome = await transport.setPaused(current.attempt, paused: true)
+            do {
+                switch outcome {
+                case .parked: try await requeueParked(current.attempt)
+                case .cancelled: try await store.discardLeftovers(attempt: current.attempt)
+                case .held, .finished: break
+                }
                 pump()
             } catch { blockPersistence(error) }
         }
@@ -63,8 +77,8 @@ extension OfflineCoordinator {
         return Int64(size)
     }
 
-    /// A paused direct file parked its task. What it fetched survives on disk: resume data covers every byte the
-    /// transport counted, otherwise only the complete ranges do. The same attempt continues on resume.
+    /// A paused direct file parked its task (the pause is already durable). What it fetched survives on disk: resume
+    /// data covers every byte the transport counted, otherwise only the complete ranges do. The attempt continues.
     func requeueParked(_ attempt: UUID) async throws {
         guard let job = snapshot.jobs.first(where: { $0.attempt == attempt }) else { return }
         let hasResumeData = FileManager.default.fileExists(
