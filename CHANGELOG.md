@@ -8,17 +8,32 @@ All notable changes to VoxaFrame and its SmartTube predecessor are documented he
 
 ### Added
 
+- Downloads can be paused and resumed one by one, and a paused download keeps what it has already fetched. The Offline screen shows the free space on the device next to the space it uses, where the toolbar has room, and warns when the device is nearly full or the queued downloads will not fit; the download sheet shows the same warning (PLAN-0057).
+- Without a network the app opens on Offline, and a banner offers Offline when the connection drops (PLAN-0057).
+- The Channels list has a search field, on Apple TV too (PLAN-0057).
+- Audio-only downloads: Audio only in the download sheet saves the sound without the picture, with an optional Yandex voice-over. It plays offline with its cover in the app and on the lock screen; every download now saves its cover (PLAN-0058).
+- A whole playlist can be downloaded from the playlist screen; its videos are grouped under the playlist in Offline (PLAN-0058).
+- Settings › This Device › Download New Watch Later Videos saves videos you add to Watch Later with the default quality when the app opens, on Wi-Fi only unless you turn that off. Off by default; videos already in Watch Later stay as they are (PLAN-0058).
+- Signed in, channel pages show YouTube's watch progress on video cards (PLAN-0058).
+- Settings › This Device › New uploads: optional notifications when a followed channel, a YouTube RSS feed or, signed in, one of your subscriptions posts a video. Shorts are skipped; channel feeds also announce live streams and premieres. Checked in the background on iPhone and iPad; not on Apple TV (PLAN-0058).
 - A downloaded video can leave the app as one file: Playback options on a library card prepare the chosen quality, audio and Yandex voice-over as one MP4 and open the share sheet for AirDrop, Files, Photos or a messenger; on Mac, Save to Disk is offered too. Video and a separately saved audio track are joined without re-encoding; a voice-over is mixed over the original sound at the player's volume, which re-encodes the video. Variants that can be shared carry a share mark on the library card and in the video picker; qualities saved as HLS packages cannot be exported yet, so the File section is hidden for them (PLAN-0055).
 - The player timeline shows how much of the video has loaded ahead of the playhead: a lighter band between the played part and the empty track, on iPhone, iPad, Mac and Apple TV. Downloaded videos show the whole bar as loaded, and live streams show no band (PLAN-0051).
 
 ### Changed
 
+- On iPad and Mac, video cards load a thumbnail sized to the card, so they are sharp without High Resolution; a size YouTube does not have falls back to the next smaller one (PLAN-0057).
+- Pull-to-refresh keeps the list on screen until the new one arrives on Browse, playlist and feed screens, as Home already did (PLAN-0057).
+- With an external display connected, the video plays full screen on it (PLAN-0057).
 - Video grids offer up to 6 columns in iPad and Mac landscape windows; Home, playlists and channels drop columns that do not fit. Saved column counts stay as they were (PLAN-0050).
 - Signed in, the full-screen Shorts feed continues with the account's own Shorts recommendations. Opening a Short from a shelf keeps the shelf's Shorts and then follows YouTube's Shorts sequence started from that Short, for the selected Brand Account too. Signed out, the feed uses Shorts search as before, and when YouTube refuses the account request it switches to that search, sent without the account's cookies. Signed in but opened without a Short, it uses your subscriptions, as before. Each page's title and channel are looked up before it is shown; a Short whose lookup fails or takes longer than 4 seconds stays in the feed without them. Swiping back before the shelf loads earlier Shorts as before and does not use up the recommendations, and a recommended Short the feed already showed is not shown again. Shelves in Home and Browse are unchanged (PLAN-0052).
 - When the saved Brand Account is no longer in the account's channel list, the app switches to the main account the same way as choosing it by hand: Home and Browse reload, an open Shorts feed closes and the tabs return to Home (PLAN-0052).
 
 ### Fixed
 
+- Playback recovers after the system's media services restart instead of failing until the app is relaunched (PLAN-0057).
+- The lock screen and Control Center show the right length, the position after seeks and quality changes, the play state and the current chapter (PLAN-0057).
+- On a weak network playback waits while data still arrives instead of reloading too early (PLAN-0057).
+- Phone calls and a lost audio output pause playback again after the player was stopped and opened another video (PLAN-0057).
 - A downloaded video continues from where you stopped instead of starting over, with the same rules as streaming: a video YouTube reports as fully watched and Shorts start from the beginning (PLAN-0056).
 - Playback resumes after a phone call or Siri even when a second interruption starts before the first one ends (PLAN-0056).
 - Stopping the Shorts player no longer removes the main player's lock-screen and Control Center controls or its Now Playing info (PLAN-0056).

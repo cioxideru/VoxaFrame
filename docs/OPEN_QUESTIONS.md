@@ -501,3 +501,24 @@ Owners below are roles for follow-up, not evidence that someone has accepted a n
   (also in the last second and during a stall), lock-screen controls and Now Playing info after the Shorts player
   stops, playback resuming after two interruptions in a row, a downloaded video resuming from its saved position,
   and closing the player with the mini player turned off.
+
+## OQ-0029 — Fork batch 2 device check
+
+- Status: open; owner: playback maintainer; basis: [PLAN-0057](exec-plans/completed/fork-batch2-0057.md).
+- Covered by unit tests, iOS/tvOS builds, package tests in the iOS Simulator and a look at the iPad simulator.
+  NOT RUN on a device, because the Simulator cannot reset media services, has no external display, lock screen or
+  real weak network: recovery after a media services reset, full screen on an external display, lock-screen and
+  Control Center length, position, state and chapter, stall recovery on a weak network, and a paused download
+  resuming from its resume data after the app was in the background.
+- On a narrow toolbar (iPad portrait, iPhone) the Offline screen shows only the used space; free space shows where
+  the toolbar has room (iPad landscape, Mac) and in the low-space warning. A place for it on narrow screens is open.
+- Under a load average above 300, `BrowseViewModelTests` › Disabling History timed out once and the SponsorBlock
+  suites hung once (they now have a time limit); both passed on rerun. Watch for repeats.
+
+## OQ-0030 — Fork batch 3 device check
+
+- Status: open; owner: offline maintainer; basis: [PLAN-0058](exec-plans/completed/fork-batch3-0058.md).
+- Covered by unit tests, iOS/tvOS builds, package tests in the iOS Simulator and an audio-only download in the iPad
+  simulator (guest). NOT RUN on a device or signed in: background refresh and delivered new-upload notifications,
+  YouTube progress on channel pages, Watch Later auto-download on Wi-Fi and its pause on a metered network, a
+  whole-playlist download, and the lock-screen cover of an audio-only entry.

@@ -19,10 +19,6 @@ tracks unfinished work, debt, missing verification, and decisions.
 
 ## Active
 
-- [PLAN-0057: Second batch from neighbouring forks](active/fork-batch2-0057.md) — media services reset,
-  external display, lock-screen progress, weak networks, download pause, free space, offline launch, channel search,
-  iPad thumbnails and pull-to-refresh; five parallel branches.
-
 - [PLAN-0027: VoxaFrame redesign](active/voxaframe-redesign.md) — staged SwiftUI rollout of the new interface; stage 0 in progress.
 
 - [PLAN-0004: Firebase removal review fixes](active/firebase-review-fixes.md) — review findings 2–6; coordinator owns build/test acceptance.
@@ -32,6 +28,10 @@ tracks unfinished work, debt, missing verification, and decisions.
 - [PLAN-0003: BotGuard / PoToken](active/BotGuard.md) — implemented foundations; live acceptance and token lifetime remain open.
 
 ## Completed
+
+- [PLAN-0058: Third batch from neighbouring forks](completed/fork-batch3-0058.md) — audio-only downloads with saved covers, whole-playlist downloads grouped in Offline, opt-in Watch Later auto-download (Wi-Fi only, per account), YouTube progress on channel pages with one versioned session publication, opt-in new-upload notifications; four branches, Codex review, merged with PLAN-0057; device checks in OQ-0030.
+
+- [PLAN-0057: Second batch from neighbouring forks](completed/fork-batch2-0057.md) — media services reset recovery, external display, lock-screen progress and chapters, patient stall recovery, download pause, free space, Offline without a network, channel search, sized iPad thumbnails, pull-to-refresh keeps lists; five branches, Codex review, two acceptance fixes in the simulator, verify passed; device checks in OQ-0029.
 
 - [PLAN-0056: Small fixes from neighbouring forks](completed/fork-fixes-0056.md) — downloaded videos resume, playback resumes after a second interruption, owner-scoped lock-screen controls, PiP pauses are not stalls, rapid seeks add up, late sign-in replies after sign-out dropped, code sign-in survives temporary errors, exact speed labels, mini player off closes the player; four parallel branches, Codex review, package checks and iOS/tvOS builds passed; device checks in OQ-0028.
 
