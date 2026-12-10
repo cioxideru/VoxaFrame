@@ -176,6 +176,11 @@ public final class BrowseViewModel {
         loadContent(for: section, refresh: true, source: "reload")
     }
 
+    /// Waits for the load or page request in flight; lets tests await `loadContent` instead of a wall clock.
+    internal func awaitCurrentLoad() async {
+        await fetchTask?.value
+    }
+
     public func refreshChannels() async {
         await refresh()
     }

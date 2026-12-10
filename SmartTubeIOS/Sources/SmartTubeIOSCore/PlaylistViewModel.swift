@@ -119,6 +119,11 @@ public final class PlaylistViewModel {
         await fetchTask?.value
     }
 
+    /// Waits for the load or page request in flight; lets tests await `load` instead of a wall clock.
+    internal func awaitCurrentLoad() async {
+        await fetchTask?.value
+    }
+
     /// Try Again after an error: clears it and reloads through the refresh path, which keeps the videos on screen
     /// (a plain `load` returns early while the list is not empty).
     public func retryAfterError(playlistId: String) {
