@@ -291,7 +291,8 @@ public final class PlaybackViewModel {
     @ObservationIgnored var audioSessionNotificationCenter = NotificationCenter.default
     // Same lifecycle as audioSessionObserver: set on MainActor, deinit removes the final token.
     @ObservationIgnored nonisolated(unsafe) var routeChangeObserver: Any?
-    @ObservationIgnored nonisolated(unsafe) var rateObserver: NSKeyValueObservation?
+    /// KVO on the player's `rate` and `timeControlStatus`, invalidated together.
+    @ObservationIgnored nonisolated(unsafe) var rateObserver: PlayerTransportObservation?
     /// True while the video is being routed to an external display via AirPlay.
     public internal(set) var isAirPlaying: Bool = false
     @ObservationIgnored nonisolated(unsafe) var airPlayObserver: NSKeyValueObservation?
@@ -340,6 +341,9 @@ public final class PlaybackViewModel {
     /// Delayed seek/rate nudge after a stall. Cancelled by `cancelStallRecovery()` whenever
     /// playback is paused or torn down on purpose.
     var stallRecoveryTask: Task<Void, Never>?
+    /// Bumped by every scheduled or cancelled stall recovery, so a cancelled recovery's seek completion
+    /// cannot restart playback.
+    @ObservationIgnored var stallRecoveryGeneration = 0
     /// Rapid-stall-loop escalations to exhaustiveRetry for the current video; reset in load().
     var stallEscalationCount = 0
     var qualityTask: Task<Void, Never>? {

@@ -225,6 +225,38 @@ struct PlaybackAudioSessionTests {
         await vm.audioPlaybackTask?.value
     }
 
+    @Test("A pause from outside our controls during a stall recovery keeps playback paused")
+    @MainActor func externalPauseDuringStallRecovery() async throws {
+        let vm = PlaybackViewModel(isShortsPlayer: true)
+        vm.audioSession = PlaybackAudioSession(driver: AudioSessionDriverProbe().driver)
+        let item = AVPlayerItem(asset: AVMutableComposition())
+        vm.player.replaceCurrentItem(with: item)
+        vm.beginPlaybackAudioSession()
+        #expect(await vm.activatePlaybackAudioSession())
+        vm.isPlaying = true
+
+        vm.handlePlayerRateChange(0, timeControlStatus: .waitingToPlayAtSpecifiedRate)
+        #expect(!vm.isPlaying)
+        let recovery = try #require(vm.stallRecoveryTask)
+        let recoveryGeneration = vm.stallRecoveryGeneration
+
+        // The Picture-in-Picture pause leaves the rate at 0; only the status changes.
+        vm.player.pause()
+        vm.handleTimeControlStatusChange(.paused)
+        #expect(vm.stallRecoveryTask == nil)
+        #expect(recovery.isCancelled)
+
+        // The recovery's deadline passes, and a seek it already issued completes.
+        await recovery.value
+        vm.completeStallRecoverySeek(
+            generation: recoveryGeneration, item: item, expectedIsPlaying: false, recoveryCount: 1, trigger: "test")
+        #expect(vm.player.rate == 0)
+        #expect(!vm.isPlaying)
+
+        vm.stop()
+        await vm.audioPlaybackTask?.value
+    }
+
     @Test("Only a player waiting for data counts as stalled")
     func rateDropIsStallOnlyWhileWaiting() {
         #expect(PlaybackViewModel.rateDropIsStall(.waitingToPlayAtSpecifiedRate))
