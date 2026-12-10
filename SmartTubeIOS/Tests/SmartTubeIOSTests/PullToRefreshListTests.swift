@@ -100,6 +100,51 @@ struct PullToRefreshListTests {
         #expect(vm.videoGroups.first?.nextPageToken == "p2")
     }
 
+    @Test("A refresh bumps feedGeneration once when the new list is swapped in, not while loading or on failure")
+    func refreshBumpsFeedGenerationOnSwapOnly() async {
+        let mock = MockInnerTubeAPI()
+        let vm = await loadedSubscriptions(mock)
+        let loaded = vm.feedGeneration
+        let held = HeldResponse<VideoGroup>()
+        mock.subscriptionsHandler = { _ in await held.wait() }
+        defer { held.release(VideoGroup(title: "Subs", videos: [])) }
+
+        let refresh = Task { await vm.refresh() }
+        await waitForTasks(until: { held.isWaiting })
+        #expect(vm.feedGeneration == loaded)
+        held.release(VideoGroup(title: "Subs", videos: [makeVideo("new_0000001")]))
+        await refresh.value
+        #expect(vm.feedGeneration == loaded + 1)
+
+        mock.subscriptionsHandler = nil
+        mock.errorToThrow = RefreshFailure()
+        await vm.refresh()
+        #expect(vm.feedGeneration == loaded + 1)
+    }
+
+    @Test("Refreshing from a feed without Shorts into a Shorts-only feed shows the Shorts row")
+    func refreshIntoShortsResetsSectionLayout() async {
+        let mock = MockInnerTubeAPI()
+        let vm = await loadedSubscriptions(mock)
+        // The view's layout: the old feed's only block was laid out with no Shorts row in front of it.
+        var layout = HomeFeedLayout()
+        let oldFeed = vm.videoGroups.flatMap(\.videos)
+        layout.markLaidOut(block: 0, in: layout.segments(shorts: [Video](), videos: oldFeed, columns: 1))
+        let seenGeneration = vm.feedGeneration
+        var short = makeVideo("short_00001")
+        short.isShort = true
+        mock.subscriptionsResult = VideoGroup(title: "Subs", videos: [short])
+
+        await vm.refresh()
+        // HomeView resets `sectionLayout` on every `feedGeneration` change.
+        if vm.feedGeneration != seenGeneration { layout = HomeFeedLayout() }
+
+        let feed = vm.videoGroups.flatMap(\.videos)
+        let segments = layout.segments(
+            shorts: feed.filter(\.isShort), videos: feed.filter { !$0.isShort }, columns: 1)
+        #expect(segments.map(\.kind) == [.shorts])
+    }
+
     @Test("A guest Subscriptions refresh where every channel fails keeps the feed and reports the error")
     func failedGuestSubscriptionsRefreshKeepsFeed() async {
         let script = GuestFeedScript([

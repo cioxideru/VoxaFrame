@@ -147,9 +147,9 @@ public struct HomeView: View {
         }
         #endif
         .onChange(of: homeVM.feedGeneration) { homeLayout = HomeFeedLayout() }
-        .onChange(of: sectionVM.loadedAt) {
-            if sectionVM.loadedAt == nil { sectionLayout = HomeFeedLayout() }
-        }
+        // A replaced section feed (emptied, or swapped in by a refresh) drops the old layout: blocks settled
+        // without Shorts would otherwise keep new Shorts out.
+        .onChange(of: sectionVM.feedGeneration) { sectionLayout = HomeFeedLayout() }
         .onChange(of: subscriptionsChannelFilter) { sectionLayout = HomeFeedLayout() }
         .onChange(of: visibleSections) { _, newSections in
             if !newSections.contains(selectedSection), let first = newSections.first {

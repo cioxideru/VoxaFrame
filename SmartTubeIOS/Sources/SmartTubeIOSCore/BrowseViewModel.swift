@@ -44,6 +44,10 @@ public final class BrowseViewModel {
     /// Timestamp of the last successful content fetch for the current section.
     /// Used to detect stale feeds after the app returns from background.
     public private(set) var loadedAt: Date? = nil
+    /// Bumped whenever `videoGroups` is replaced rather than appended to: emptied for a load, or swapped for a
+    /// loaded first page (a refresh that kept the list). Not during loading, pagination or a failed load. The view
+    /// resets layout state tied to positions in the old feed, as with `HomeViewModel.feedGeneration`.
+    public private(set) var feedGeneration = 0
     /// A video to open immediately via deeplink / URL interception.
     /// Cleared by the UI after the player is presented.
     public var deepLinkedVideo: Video?
@@ -256,6 +260,7 @@ public final class BrowseViewModel {
         )
         if refresh {
             videoGroups = []
+            feedGeneration += 1
             subscribedChannels = []
             loadedAt = nil
             enrichTask?.cancel()
@@ -478,7 +483,10 @@ extension BrowseViewModel {
         case .settings:
             break
         }
-        if !Task.isCancelled { loadedAt = Date() }
+        if !Task.isCancelled {
+            loadedAt = Date()
+            feedGeneration += 1
+        }
     }
 
     private func fetchNextPage(for section: BrowseSection, autoChainDepth: Int = 0) async {
