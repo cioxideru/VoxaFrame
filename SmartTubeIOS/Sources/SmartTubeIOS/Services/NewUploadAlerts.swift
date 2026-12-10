@@ -38,26 +38,25 @@ struct FollowedChannelsUploadSource: UploadFeedSource {
 }
 
 /// Active YouTube channel feeds added under RSS, except channels already followed (fetched above).
+/// Shorts are marked from each channel's Shorts feed, as for followed channels.
 struct RSSChannelFeedsUploadSource: UploadFeedSource {
     var feeds: RSSFeedStore = .shared
     var followed: LocalSubscriptionStore = .shared
-    var session: URLSession = .shared
+    var load: LocalSubscriptionFeedService.RSSLoader = LocalSubscriptionFeedService.sessionLoader(.shared)
 
     func latestUploads() async -> [Video] {
         let followedIDs = Set(await followed.allChannels().map(\.id))
-        let targets = await feeds.allFeeds().compactMap { feed -> (URL, String)? in
+        let channelIDs = await feeds.allFeeds().compactMap { feed -> String? in
             guard feed.isActive, let id = RSSFeedInfo.channelId(from: feed.feedURL), !followedIDs.contains(id)
             else { return nil }
-            return (feed.feedURL, id)
+            return id
         }
         var videos: [Video] = []
-        for (url, channelID) in targets {
+        for channelID in channelIDs {
             guard !Task.isCancelled else { return [] }
-            guard let (data, response) = try? await session.data(from: url),
-                let http = response as? HTTPURLResponse, (200..<300).contains(http.statusCode)
-            else { continue }
-            let parsed = parseYouTubeRSS(data, channelId: channelID)
-            if parsed.isValidFeed { videos += parsed.videos }
+            if let parsed = await LocalSubscriptionFeedService.fetchChannelRSS(channelId: channelID, load: load) {
+                videos += parsed.videos
+            }
         }
         return videos
     }
