@@ -164,7 +164,12 @@ extension PlaybackViewModel {
                 },
             ]
         }
+        // Metadata written while another player owned the lock screen stayed in the cache.
+        if !nowPlayingInfoCache.isEmpty { setNowPlayingInfo(nowPlayingInfoCache) }
     }
+
+    /// Only the player whose handlers are installed shows on the lock screen; the others keep their cache.
+    var ownsLockScreen: Bool { RemoteCommandRegistry.shared.owner == remoteCommandOwner }
 
     /// Removes this player's lock-screen handlers; another player's handlers stay.
     nonisolated func releaseRemoteCommands() {
@@ -243,9 +248,11 @@ extension PlaybackViewModel {
         }
 
         // Update next/previous button enabled state.
-        let center = MPRemoteCommandCenter.shared()
-        center.nextTrackCommand.isEnabled = hasNext
-        center.previousTrackCommand.isEnabled = hasPrevious
+        if ownsLockScreen {
+            let center = MPRemoteCommandCenter.shared()
+            center.nextTrackCommand.isEnabled = hasNext
+            center.previousTrackCommand.isEnabled = hasPrevious
+        }
 
         setNowPlayingInfo(nowPlayingInfoCache)
     }
@@ -270,7 +277,9 @@ extension PlaybackViewModel {
     /// MediaPlayer's internal accessQueue asserts, causing EXC_BREAKPOINT.
     /// Since every caller is already @MainActor-isolated this call is always
     /// synchronous on the main thread.
+    /// The shared center is written only by the lock-screen owner, so stopping another player keeps it.
     private func setNowPlayingInfo(_ info: [String: Any]?) {
+        guard ownsLockScreen else { return }
         MPNowPlayingInfoCenter.default().nowPlayingInfo = info
     }
 }

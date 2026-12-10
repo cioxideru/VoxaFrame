@@ -98,6 +98,26 @@ struct NowPlayingCommandsTests {
         main.stop()
     }
 
+    /// Stopping or suspending a player that does not own the lock screen keeps the owner's published metadata.
+    @Test(arguments: [false, true])
+    func otherPlayerKeepsOwnerNowPlayingInfo(suspends: Bool) {
+        let main = PlaybackViewModel()
+        let shorts = PlaybackViewModel(isShortsPlayer: true)
+        shorts.currentVideo = Video(id: "shortsVideo", title: "Short", channelTitle: "Chan")
+        shorts.setupRemoteCommandCenter()
+        shorts.updateNowPlayingInfo()
+        main.currentVideo = Video(id: "mainVideo", title: "Main", channelTitle: "Chan")
+        main.setupRemoteCommandCenter()
+        main.updateNowPlayingInfo()
+        shorts.updateNowPlayingInfo()
+        if suspends { shorts.suspend() } else { shorts.stop() }
+
+        let published = MPNowPlayingInfoCenter.default().nowPlayingInfo
+        #expect(published?[MPMediaItemPropertyTitle] as? String == "Main")
+        main.stop()
+        #expect(MPNowPlayingInfoCenter.default().nowPlayingInfo == nil)
+    }
+
     // MARK: - Artwork fetch starts on new video
 
     /// updateNowPlayingInfo() should set cachedArtworkVideoID when a video with a
