@@ -415,7 +415,9 @@ extension OfflineStatusLabel {
     }
 }
 
-/// Total size of the saved offline files, for the toolbar. Hidden until something is saved.
+/// Total size of the saved offline files and the free space left, for the toolbar. Used space is hidden until
+/// something is saved. A narrow toolbar (iPad portrait, iPhone) gets the two values on two lines, and one too narrow
+/// even for that only the used space, as before free space was shown, so neither value is cut to "2…".
 struct OfflineTotalsLabel: View {
     let entries: [OfflineEntry]
     let jobs: [OfflineJob]
@@ -423,29 +425,40 @@ struct OfflineTotalsLabel: View {
 
     var body: some View {
         let saved = OfflineSizes.totals(entries: entries, jobs: jobs, sizes: sizes).onDisk
-        HStack(spacing: VFSpace.s4) {
-            if saved > 0 {
-                let text = OfflinePresentation.bytesText(saved)
-                Text(text)
-                    .accessibilityLabel(Text("Offline storage used: \(text)", bundle: .module))
-                    .accessibilityIdentifier(AccessibilityID.offlineTotals)
+        let used = saved > 0 ? OfflinePresentation.bytesText(saved) : nil
+        let free = sizes.freeBytes.map(OfflinePresentation.bytesText)
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: VFSpace.s4) {
+                if let used { usedText(used) }
+                if used != nil, free != nil {
+                    Text(verbatim: "·").accessibilityHidden(true)  // verbatim: separator glyph, not words
+                }
+                if let free { freeText(free) }
             }
-            if saved > 0, sizes.freeBytes != nil {
-                Text(verbatim: "·").accessibilityHidden(true)  // verbatim: separator glyph, not words
+            .font(.footnote.monospacedDigit())
+            VStack(alignment: .trailing, spacing: 0) {
+                if let used { usedText(used) }
+                if let free { freeText(free) }
             }
-            if let free = sizes.freeBytes {
-                let text = OfflinePresentation.bytesText(free)
-                Text(
-                    "\(text) free", bundle: .module,
-                    comment: "Free space left on the device, next to used offline space"
-                )
-                .accessibilityLabel(Text("Free on this device: \(text)", bundle: .module))
-                .accessibilityIdentifier(AccessibilityID.offlineFreeSpace)
+            .font(.caption2.monospacedDigit())
+            if let used {
+                usedText(used).font(.footnote.monospacedDigit())
             }
         }
-        .font(.footnote.monospacedDigit())
         .foregroundStyle(.secondary)
         .lineLimit(1)
+    }
+
+    private func usedText(_ text: String) -> some View {
+        Text(text)
+            .accessibilityLabel(Text("Offline storage used: \(text)", bundle: .module))
+            .accessibilityIdentifier(AccessibilityID.offlineTotals)
+    }
+
+    private func freeText(_ text: String) -> some View {
+        Text("\(text) free", bundle: .module, comment: "Free space left on the device, next to used offline space")
+            .accessibilityLabel(Text("Free on this device: \(text)", bundle: .module))
+            .accessibilityIdentifier(AccessibilityID.offlineFreeSpace)
     }
 }
 
