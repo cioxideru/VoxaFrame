@@ -39,6 +39,26 @@ extension AuthService {
         throw lastError ?? URLError(.timedOut)
     }
 
+    // MARK: - Session guard
+
+    /// True while the session read as `generation` is still the current one. Every write of tokens,
+    /// account data or cookies that follows a network wait checks this first, so a reply that
+    /// arrives after a sign-out, a new sign-in or a channel switch cannot restore or overwrite it.
+    func isCurrentSession(_ generation: Int) -> Bool {
+        guard generation == sessionGeneration else {
+            authLog.notice("Dropping a reply from an earlier session (\(generation) → \(self.sessionGeneration))")
+            return false
+        }
+        return true
+    }
+
+    /// Sends `request` and throws `AuthError.sessionChanged` when the session changed meanwhile.
+    func send(_ request: URLRequest, session generation: Int) async throws -> (Data, URLResponse) {
+        let result = try await sendRequest(request)
+        guard isCurrentSession(generation) else { throw AuthError.sessionChanged }
+        return result
+    }
+
     // MARK: - Helpers
 
     func formEncode(_ params: [String: String]) -> Data? {

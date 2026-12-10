@@ -5,7 +5,11 @@ extension AuthService {
 
     // MARK: - Token refresh
 
-    func refreshAccessToken(refreshToken: String, creds: YouTubeClientCredentials) async throws {
+    /// `generation` is the session the caller read `refreshToken` in; a reply for an earlier session
+    /// is dropped, including a permanent failure that would otherwise sign the new session out.
+    func refreshAccessToken(
+        refreshToken: String, creds: YouTubeClientCredentials, session generation: Int
+    ) async throws {
         var req = URLRequest(url: Self.tokenURL)
         req.httpMethod = "POST"
         req.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
@@ -16,7 +20,7 @@ extension AuthService {
             "grant_type": "refresh_token",
         ])
 
-        let (data, response) = try await URLSession.shared.data(for: req)
+        let (data, response) = try await send(req, session: generation)
         let statusCode = (response as? HTTPURLResponse)?.statusCode ?? 0
 
         // Detect permanent refresh-token failures (revoked, expired, invalid credentials).

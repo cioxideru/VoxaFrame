@@ -100,7 +100,7 @@ public final class AuthService {
     // State persisted across foreground/background transitions so that the
     // poll loop can be restarted without re-requesting a device code.
     private var currentDeviceCode: String?
-    private var currentInterval: TimeInterval = 5
+    var currentInterval: TimeInterval = AuthService.minimumPollInterval
     private var currentCreds: YouTubeClientCredentials?
     private var isSigningIn: Bool = false
 
@@ -110,6 +110,10 @@ public final class AuthService {
     let notificationCenter: NotificationCenter
     /// Drops the player's account-bound data (tracking URLs, like status) after a channel switch.
     var evictAccountPlayerData: @Sendable () async -> Void = { await VideoPreloadCache.shared.evictAuthSensitiveData() }
+    /// Sends the OAuth and accounts_list requests; tests replace it with a fake.
+    var sendRequest: @Sendable (URLRequest) async throws -> (Data, URLResponse) = { request in
+        try await URLSession.shared.data(for: request)
+    }
 
     // MARK: - Static endpoint URLs (known-valid literals)
 
@@ -201,7 +205,7 @@ public final class AuthService {
             )
 
             // Step 2 – start polling in the background
-            let interval = max(TimeInterval(deviceResponse.interval), 5)
+            let interval = max(TimeInterval(deviceResponse.interval), Self.minimumPollInterval)
             currentDeviceCode = deviceResponse.deviceCode
             currentInterval = interval
             currentCreds = creds
@@ -209,6 +213,7 @@ public final class AuthService {
                 await self?.pollForToken(
                     deviceCode: deviceResponse.deviceCode,
                     interval: interval,
+                    expiresAt: expiresAt,
                     creds: creds)
             }
         } catch {
@@ -238,6 +243,7 @@ public final class AuthService {
             await self?.pollForToken(
                 deviceCode: deviceCode,
                 interval: interval,
+                expiresAt: pending.expiresAt,
                 creds: creds,
                 pollImmediately: true)
         }
@@ -250,9 +256,10 @@ public final class AuthService {
         guard expiry.timeIntervalSinceNow < 5 * 60 else { return }
         guard let refresh = refreshToken else { return }
         authLog.notice("refreshIfNeeded() — token expires soon, refreshing")
+        let generation = sessionGeneration
         let creds = await credentialsFetcher.credentials()
         do {
-            try await refreshAccessToken(refreshToken: refresh, creds: creds)
+            try await refreshAccessToken(refreshToken: refresh, creds: creds, session: generation)
         } catch {
             authLog.error("refreshIfNeeded() failed: \(ViewModelLogger.errorSummary(error))")
         }
@@ -337,9 +344,10 @@ public final class AuthService {
     public func validAccessToken() async throws -> String {
         if let t = accessToken, let exp = tokenExpiry, exp > Date() { return t }
         guard let refresh = refreshToken else { throw AuthError.notSignedIn }
+        let generation = sessionGeneration
         let creds = await credentialsFetcher.credentials()
         try await retryWithBackoff(maxAttempts: 2) { [self] in
-            try await refreshAccessToken(refreshToken: refresh, creds: creds)
+            try await refreshAccessToken(refreshToken: refresh, creds: creds, session: generation)
         }
         guard let t = accessToken else { throw AuthError.notSignedIn }
         return t
@@ -357,9 +365,10 @@ public final class AuthService {
             try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
             guard !Task.isCancelled, let self else { return }
             guard self.isSignedIn, let refresh = self.refreshToken else { return }
+            let generation = self.sessionGeneration
             let creds = await self.credentialsFetcher.credentials()
             do {
-                try await self.refreshAccessToken(refreshToken: refresh, creds: creds)
+                try await self.refreshAccessToken(refreshToken: refresh, creds: creds, session: generation)
                 authLog.notice("scheduleProactiveRefresh() — token refreshed ✅")
                 self.scheduleProactiveRefresh()
             } catch {

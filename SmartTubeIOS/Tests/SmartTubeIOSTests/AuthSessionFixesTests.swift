@@ -1,0 +1,234 @@
+import Foundation
+import Synchronization
+import Testing
+
+@testable import SmartTubeIOS
+@testable import SmartTubeIOSCore
+
+// PLAN-0056: a reply that arrives after sign-out must not sign the user back in, and a temporary
+// Google error while polling for the device-code token must not end sign-in. `clearSession()` is
+// sign-out without the Keychain and the process-wide cookie stores, so tests touch no shared state.
+
+private let testCreds = YouTubeClientCredentials(clientId: "test-client", clientSecret: "test-secret")
+
+private func reply(_ status: Int, _ body: String) -> (Data, URLResponse) {
+    let response =
+        HTTPURLResponse(
+            url: URL(fileURLWithPath: "/token"), statusCode: status, httpVersion: "HTTP/1.1", headerFields: nil)
+        ?? HTTPURLResponse()
+    return (Data(body.utf8), response)
+}
+
+/// An AuthService with its own Keychain service, channel state and notification center, whose
+/// requests go to `send` instead of the network.
+@MainActor
+private func makeAuth(
+    _ send: @escaping @Sendable (URLRequest) async throws -> (Data, URLResponse)
+) -> AuthService {
+    let auth = AuthService(
+        tokenManager: TokenManager(keychainService: "test-auth-fixes-\(UUID().uuidString)"),
+        activeChannel: ActiveChannel(), notificationCenter: NotificationCenter())
+    auth.evictAccountPlayerData = {}
+    auth.sendRequest = send
+    return auth
+}
+
+/// Holds every request until the test releases it with a reply.
+private final class HeldRequest: Sendable {
+    let arrived: AsyncStream<Void>
+    private let arrivedContinuation: AsyncStream<Void>.Continuation
+    private let replies: AsyncStream<(Data, URLResponse)>
+    private let replyContinuation: AsyncStream<(Data, URLResponse)>.Continuation
+
+    init() {
+        (arrived, arrivedContinuation) = AsyncStream.makeStream()
+        (replies, replyContinuation) = AsyncStream.makeStream()
+    }
+
+    var send: @Sendable (URLRequest) async throws -> (Data, URLResponse) {
+        { [self] _ in
+            arrivedContinuation.yield()
+            for await reply in replies { return reply }
+            throw CancellationError()
+        }
+    }
+
+    func waitForRequest() async {
+        for await _ in arrived { return }
+    }
+
+    func release(_ status: Int, _ body: String) {
+        replyContinuation.yield(reply(status, body))
+    }
+}
+
+@MainActor
+@Suite("Auth replies after sign-out (PLAN-0056)")
+struct AuthLateReplyTests {
+
+    private func signedIn(_ auth: AuthService) {
+        auth.accessToken = "old-token"
+        auth.refreshToken = "refresh"
+        auth.isSignedIn = true
+    }
+
+    @Test("A token refresh that finishes after sign-out does not sign back in")
+    func lateRefreshAfterSignOut() async {
+        let held = HeldRequest()
+        let auth = makeAuth(held.send)
+        signedIn(auth)
+        let generation = auth.sessionGeneration
+        let refresh = Task {
+            try await auth.refreshAccessToken(refreshToken: "refresh", creds: testCreds, session: generation)
+        }
+
+        await held.waitForRequest()
+        auth.clearSession()
+        held.release(200, #"{"access_token":"late-token","expires_in":3600}"#)
+
+        await #expect(throws: AuthError.sessionChanged) { try await refresh.value }
+        #expect(auth.accessToken == nil)
+        #expect(auth.isSignedIn == false)
+    }
+
+    @Test("A late permanent refresh failure from an old session does not sign the new session out")
+    func lateInvalidGrantKeepsNewSession() async {
+        let held = HeldRequest()
+        let auth = makeAuth(held.send)
+        signedIn(auth)
+        let generation = auth.sessionGeneration
+        let refresh = Task {
+            try await auth.refreshAccessToken(refreshToken: "refresh", creds: testCreds, session: generation)
+        }
+
+        await held.waitForRequest()
+        auth.clearSession()
+        auth.accessToken = "new-token"
+        auth.isSignedIn = true
+        held.release(400, #"{"error":"invalid_grant"}"#)
+
+        await #expect(throws: AuthError.sessionChanged) { try await refresh.value }
+        #expect(auth.accessToken == "new-token")
+        #expect(auth.isSignedIn)
+    }
+
+    @Test("A device-code exchange that finishes after sign-out does not sign in")
+    func lateDeviceCodeExchange() async {
+        let held = HeldRequest()
+        let auth = makeAuth(held.send)
+        let exchange = Task { try await auth.exchangeDeviceCode(deviceCode: "code", creds: testCreds) }
+
+        await held.waitForRequest()
+        auth.clearSession()
+        held.release(200, #"{"access_token":"late-token","refresh_token":"late-refresh","expires_in":3600}"#)
+
+        await #expect(throws: AuthError.sessionChanged) { try await exchange.value }
+        #expect(auth.accessToken == nil)
+        #expect(auth.refreshToken == nil)
+        #expect(auth.isSignedIn == false)
+    }
+
+    @Test("An accounts_list reply after sign-out leaves no account name or channels")
+    func lateUserInfo() async {
+        let held = HeldRequest()
+        let auth = makeAuth(held.send)
+        signedIn(auth)
+        auth.tokenExpiry = Date().addingTimeInterval(3600)
+        let fetch = Task { try await auth.fetchUserInfo() }
+
+        await held.waitForRequest()
+        auth.clearSession()
+        let account = #"{"accountItem":{"accountName":{"simpleText":"Late User"},"isSelected":true}}"#
+        let section = #"{"accountItemSectionRenderer":{"contents":[\#(account)]}}"#
+        held.release(200, #"{"contents":[{"accountSectionListRenderer":{"contents":[\#(section)]}}]}"#)
+
+        await #expect(throws: AuthError.sessionChanged) { try await fetch.value }
+        #expect(auth.accountName == nil)
+        #expect(auth.channels.isEmpty)
+    }
+}
+
+/// Answers the token endpoint from a fixed list, one reply per request, and counts the requests.
+private final class ScriptedReplies: Sendable {
+    private let state: Mutex<(replies: [(Int, String)], count: Int)>
+
+    init(_ replies: [(Int, String)]) { state = Mutex((replies, 0)) }
+
+    var requestCount: Int { state.withLock { $0.count } }
+
+    var send: @Sendable (URLRequest) async throws -> (Data, URLResponse) {
+        { [self] _ in
+            let next = state.withLock { state -> (Int, String)? in
+                state.count += 1
+                return state.replies.isEmpty ? nil : state.replies.removeFirst()
+            }
+            guard let next else { throw URLError(.badServerResponse) }
+            return reply(next.0, next.1)
+        }
+    }
+}
+
+@MainActor
+@Suite("Device-code polling on temporary errors (PLAN-0056)")
+struct DeviceCodePollingTests {
+
+    private func poll(_ auth: AuthService, expiresAt: Date = .distantFuture) async {
+        await auth.pollForToken(
+            deviceCode: "code", interval: 0, expiresAt: expiresAt, creds: testCreds, pollImmediately: true)
+    }
+
+    @Test("5xx, an HTML error page and a non-JSON body keep polling; access_denied then stops")
+    func transientErrorsKeepPolling() async {
+        let script = ScriptedReplies([
+            (503, "Service Unavailable"),
+            (502, "<html><body>Bad Gateway</body></html>"),
+            (200, "not json"),
+            (500, #"{"error":"internal_failure"}"#),
+            (428, #"{"error":"authorization_pending"}"#),
+            (403, #"{"error":"access_denied"}"#),
+        ])
+        let auth = makeAuth(script.send)
+
+        await poll(auth)
+
+        #expect(script.requestCount == 6)
+        #expect(auth.error as? AuthError == .cancelled)
+        #expect(auth.isSignedIn == false)
+    }
+
+    @Test("A definitive OAuth error stops at once", arguments: ["expired_token", "invalid_client"])
+    func definitiveErrorStops(oauthError: String) async {
+        let script = ScriptedReplies([(400, #"{"error":"\#(oauthError)"}"#), (503, "")])
+        let auth = makeAuth(script.send)
+
+        await poll(auth)
+
+        #expect(script.requestCount == 1)
+        #expect(auth.error != nil)
+    }
+
+    @Test("Polling stops when the device code has expired, without another request")
+    func stopsAtExpiry() async {
+        let script = ScriptedReplies([(503, "")])
+        let auth = makeAuth(script.send)
+
+        await poll(auth, expiresAt: Date().addingTimeInterval(-1))
+
+        #expect(script.requestCount == 0)
+        #expect(auth.error as? AuthError == .deviceCodeExpired)
+    }
+
+    @Test("slow_down and HTTP 429 raise the interval for every later poll")
+    func slowDownRaisesInterval() async {
+        let step = AuthService.slowDownIncrement
+        #expect(AuthService.pollStep(after: AuthError.slowDown, interval: 5) == .retry(interval: 5 + step))
+        #expect(AuthService.pollStep(after: AuthError.temporarilyUnavailable, interval: 10) == .retry(interval: 10))
+        #expect(AuthService.pollStep(after: URLError(.timedOut), interval: 10) == .retry(interval: 10))
+        #expect(AuthService.pollStep(after: AuthError.cancelled, interval: 10) == .stop)
+
+        let auth = makeAuth(ScriptedReplies([(429, "Too Many Requests")]).send)
+        await #expect(throws: AuthError.slowDown) {
+            try await auth.exchangeDeviceCode(deviceCode: "code", creds: testCreds)
+        }
+    }
+}
