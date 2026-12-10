@@ -43,6 +43,18 @@ private final class AudioSessionDriverProbe: @unchecked Sendable {
     }
 }
 
+/// Stands in for the background quality upgrade: unless cancelled, it restarts the paused item.
+@MainActor
+private func startPendingQualityUpgrade(on vm: PlaybackViewModel) -> AsyncStream<Void>.Continuation {
+    let (gate, release) = AsyncStream<Void>.makeStream()
+    vm.backgroundQualityUpgradeTask = Task { @MainActor [weak vm] in
+        for await _ in gate {}
+        guard !Task.isCancelled else { return }
+        vm?.resumePreparedItem()
+    }
+    return release
+}
+
 @Suite("Serialized playback audio session (PLAN-0011)")
 struct PlaybackAudioSessionTests {
     @Test @MainActor func shortsTranslationScopeSurvivesSettingsUpdates() {
@@ -152,13 +164,18 @@ struct PlaybackAudioSessionTests {
         vm.beginPlaybackAudioSession()
         #expect(await vm.activatePlaybackAudioSession())
         vm.isPlaying = true
-        vm.handlePlayerRateChange(0)
+        vm.handlePlayerRateChange(0, timeControlStatus: .waitingToPlayAtSpecifiedRate)
         #expect(!vm.isPlaying)
         #expect(vm.stallRecoveryTask != nil)
-        if deliberateHold { vm.setPlayingForVoiceOver(false) }
+        if deliberateHold {
+            vm.setPlayingForVoiceOver(false)
+            #expect(vm.stallRecoveryTask == nil)
+        }
+        // After a hold the player only plays again when someone outside our transport starts it
+        // (the Picture-in-Picture window); either way the view follows the player.
         vm.player.rate = 1
         vm.handlePlayerRateChange(1)
-        #expect(vm.isPlaying == !deliberateHold)
+        #expect(vm.isPlaying)
         #expect(vm.stallRecoveryTask == nil)
         if !deliberateHold {
             vm.setPlaybackSpeed(1.5)
@@ -166,6 +183,112 @@ struct PlaybackAudioSessionTests {
         }
         vm.stop()
         await vm.audioPlaybackTask?.value
+    }
+
+    @Test("A pause from outside our controls stays paused; a play from outside syncs isPlaying")
+    @MainActor func externalPauseAndPlay() async throws {
+        let vm = PlaybackViewModel(isShortsPlayer: true)
+        vm.audioSession = PlaybackAudioSession(driver: AudioSessionDriverProbe().driver)
+        vm.player.replaceCurrentItem(with: AVPlayerItem(asset: AVMutableComposition()))
+        vm.beginPlaybackAudioSession()
+        #expect(await vm.activatePlaybackAudioSession())
+        vm.isPlaying = true
+
+        let release = startPendingQualityUpgrade(on: vm)
+        let upgrade = try #require(vm.backgroundQualityUpgradeTask)
+
+        // The Picture-in-Picture pause button pauses AVPlayer directly.
+        vm.player.pause()
+        vm.handlePlayerRateChange(0, timeControlStatus: .paused)
+        #expect(!vm.isPlaying)
+        #expect(vm.stallCount == 0)
+        #expect(vm.stallRecoveryTask == nil)
+
+        // The quality upgrade is cancelled and cannot restart the paused player.
+        #expect(vm.backgroundQualityUpgradeTask == nil)
+        release.finish()
+        await upgrade.value
+        #expect(vm.player.rate == 0)
+        #expect(!vm.isPlaying)
+
+        // Its play button starts AVPlayer directly too.
+        vm.player.rate = 1
+        vm.handlePlayerRateChange(1)
+        #expect(vm.isPlaying)
+        #expect(vm.stallCount == 0)
+
+        vm.stop()
+        await vm.audioPlaybackTask?.value
+    }
+
+    @Test("A pause from outside our controls in the last second still syncs isPlaying")
+    @MainActor func externalPauseNearEnd() async {
+        let vm = PlaybackViewModel(isShortsPlayer: true)
+        vm.audioSession = PlaybackAudioSession(driver: AudioSessionDriverProbe().driver)
+        vm.player.replaceCurrentItem(with: AVPlayerItem(asset: AVMutableComposition()))
+        vm.beginPlaybackAudioSession()
+        #expect(await vm.activatePlaybackAudioSession())
+        vm.duration = 100
+        vm.currentTime = 99.5
+        vm.isPlaying = true
+
+        vm.player.pause()
+        vm.handlePlayerRateChange(0, timeControlStatus: .paused)
+        #expect(!vm.isPlaying)
+        #expect(vm.stallCount == 0)
+
+        // A player waiting for data in the last second is the natural end, not a stall.
+        vm.isPlaying = true
+        vm.handlePlayerRateChange(0, timeControlStatus: .waitingToPlayAtSpecifiedRate)
+        #expect(vm.isPlaying)
+        #expect(vm.stallCount == 0)
+
+        vm.stop()
+        await vm.audioPlaybackTask?.value
+    }
+
+    @Test("A pause from outside our controls during a stall recovery keeps playback paused")
+    @MainActor func externalPauseDuringStallRecovery() async throws {
+        let vm = PlaybackViewModel(isShortsPlayer: true)
+        vm.audioSession = PlaybackAudioSession(driver: AudioSessionDriverProbe().driver)
+        let item = AVPlayerItem(asset: AVMutableComposition())
+        vm.player.replaceCurrentItem(with: item)
+        vm.beginPlaybackAudioSession()
+        #expect(await vm.activatePlaybackAudioSession())
+        vm.isPlaying = true
+
+        vm.handlePlayerRateChange(0, timeControlStatus: .waitingToPlayAtSpecifiedRate)
+        #expect(!vm.isPlaying)
+        let recovery = try #require(vm.stallRecoveryTask)
+        let recoveryGeneration = vm.stallRecoveryGeneration
+        let release = startPendingQualityUpgrade(on: vm)
+        let upgrade = try #require(vm.backgroundQualityUpgradeTask)
+
+        // The Picture-in-Picture pause leaves the rate at 0; only the status changes.
+        vm.player.pause()
+        vm.handleTimeControlStatusChange(.paused)
+        #expect(vm.stallRecoveryTask == nil)
+        #expect(recovery.isCancelled)
+        #expect(vm.backgroundQualityUpgradeTask == nil)
+        release.finish()
+        await upgrade.value
+
+        // The recovery's deadline passes, and a seek it already issued completes.
+        await recovery.value
+        vm.completeStallRecoverySeek(
+            generation: recoveryGeneration, item: item, expectedIsPlaying: false, recoveryCount: 1, trigger: "test")
+        #expect(vm.player.rate == 0)
+        #expect(!vm.isPlaying)
+
+        vm.stop()
+        await vm.audioPlaybackTask?.value
+    }
+
+    @Test("Only a player waiting for data counts as stalled")
+    func rateDropIsStallOnlyWhileWaiting() {
+        #expect(PlaybackViewModel.rateDropIsStall(.waitingToPlayAtSpecifiedRate))
+        #expect(!PlaybackViewModel.rateDropIsStall(.paused))
+        #expect(!PlaybackViewModel.rateDropIsStall(.playing))
     }
 
     @Test @MainActor func deferredConfigurationAndOffMainOrdering() async throws {

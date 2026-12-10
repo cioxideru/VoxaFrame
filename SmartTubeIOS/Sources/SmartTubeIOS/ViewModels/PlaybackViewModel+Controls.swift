@@ -37,10 +37,8 @@ extension PlaybackViewModel {
             return
         }
         if isPlaying {
-            playbackDemand.pause()
-            cancelPendingAudioPlayback()
+            settlePause()
             player.pause()
-            isPlaying = false
         } else {
             requestAudioPlayback()
         }
@@ -48,6 +46,16 @@ extension PlaybackViewModel {
         #if canImport(UIKit)
         updateNowPlayingPlayback()
         #endif
+    }
+
+    /// Stops everything that could restart playback after a pause, whoever paused the player: our own
+    /// controls or ones outside the app (the Picture-in-Picture window).
+    func settlePause() {
+        playbackDemand.pause()
+        cancelPendingAudioPlayback()
+        cancelBackgroundQualityUpgrade()
+        cancelStallRecovery()
+        isPlaying = false
     }
 
     // MARK: - Scrubbing (slider drag)
@@ -105,21 +113,37 @@ extension PlaybackViewModel {
     /// `showControls()` themselves after this.
     public func seek(to time: TimeInterval) {
         guard let item = player.currentItem else { return }
+        seekGeneration += 1
+        let generation = seekGeneration
+        pendingSeek = PendingSeek(item: item, target: time, generation: generation)
         player.seek(
             to: CMTime(seconds: time, preferredTimescale: 600),
             toleranceBefore: .zero,
             toleranceAfter: .zero
         ) { [weak self, weak item] finished in
             Task { @MainActor [weak self, weak item] in
-                guard finished, let self, let item, self.player.currentItem === item else { return }
-                self.currentTime = time
-                self.refreshBufferedSpan()
+                self?.completeSeek(generation: generation, item: item, time: time, finished: finished)
             }
         }
     }
 
+    /// Only the latest `seek(to:)` clears the pending target and moves `currentTime`: an older one's
+    /// completion can arrive after a newer seek to the same target was issued.
+    func completeSeek(generation: Int, item: AVPlayerItem?, time: TimeInterval, finished: Bool) {
+        guard generation == seekGeneration else { return }
+        pendingSeek = nil
+        guard finished, let item, player.currentItem === item else { return }
+        currentTime = time
+        refreshBufferedSpan()
+    }
+
+    /// Rapid presses add up: while a seek is in flight the next one starts from its target, not from the
+    /// `currentTime` it has not reached yet.
     public func seekRelative(seconds: TimeInterval) {
-        seek(to: max(0, currentTime + seconds))
+        let base = pendingSeek.flatMap { $0.item === player.currentItem ? $0.target : nil } ?? currentTime
+        var target = max(0, base + seconds)
+        if duration > 0 { target = min(target, duration) }
+        seek(to: target)
         showControls()
     }
 
@@ -152,4 +176,12 @@ extension PlaybackViewModel {
         }
         playerLog.notice("[hold-speed] ended — restored to \(self.settings.playbackSpeed)×")
     }
+}
+
+/// A `seek(to:)` on `item` that has not completed yet.
+struct PendingSeek {
+    weak var item: AVPlayerItem?
+    let target: TimeInterval
+    /// `PlaybackViewModel.seekGeneration` when the seek was issued.
+    let generation: Int
 }

@@ -107,7 +107,7 @@ public final class SponsorBlockSkipManager {
             handledSegmentIDs.insert(segment.id)
         }
         lastCheckedTime = time
-        let effectiveDuration = player?.sponsorBlockDuration ?? delegate.duration
+        let effectiveDuration = Self.effectiveDuration(item: player?.sponsorBlockDuration, known: delegate.duration)
         let decision = SponsorBlockDecisionEngine.decide(
             at: time,
             segments: sponsorSegments,
@@ -163,6 +163,13 @@ public final class SponsorBlockSkipManager {
         }
     }
 
+    /// The item's length once AVPlayer knows it; while it is still loading (NaN, indefinite or 0) the length
+    /// the video's metadata gave, so an outro segment can still end the video.
+    nonisolated static func effectiveDuration(item: Double?, known: Double) -> Double {
+        if let item, item.isFinite, item > 0 { return item }
+        return known
+    }
+
     /// Manually skip the segment shown in `currentToastSegment` (called by skip button).
     public func skipToastSegment() {
         guard let seg = currentToastSegment else { return }
@@ -171,7 +178,8 @@ public final class SponsorBlockSkipManager {
         guard sponsorSegments.contains(where: { $0.id == seg.id }),
             delegate?.settings.sponsorAction(for: seg.category) != AppSettings.SponsorBlockAction.nothing
         else { return }
-        let effectiveDuration = player?.sponsorBlockDuration ?? delegate?.duration ?? 0
+        let effectiveDuration = Self.effectiveDuration(
+            item: player?.sponsorBlockDuration, known: delegate?.duration ?? 0)
         if effectiveDuration > 0 && seg.end >= effectiveDuration - 2.0 {
             delegate?.handlePlaybackEnd()
             return
