@@ -20,12 +20,29 @@ public struct SeenUploads: Codable, Equatable, Sendable {
         }
     }
 
+    /// A detected video whose notification has not been submitted yet.
+    public struct Pending: Codable, Equatable, Sendable {
+        public var video: Video
+        /// Failed submissions so far.
+        public var attempts: Int
+
+        public init(video: Video, attempts: Int = 0) {
+            self.video = video
+            self.attempts = attempts
+        }
+    }
+
     public var channels: [String: Channel]
     public var lastCheck: Date?
+    /// Detected but not yet delivered, oldest first. A video stays here until its notification is
+    /// submitted (or has failed `NewUploadDetector.maxDeliveryAttempts` times), so a failed or
+    /// interrupted delivery is retried by the next check.
+    public var pending: [Pending]
 
-    public init(channels: [String: Channel] = [:], lastCheck: Date? = nil) {
+    public init(channels: [String: Channel] = [:], lastCheck: Date? = nil, pending: [Pending] = []) {
         self.channels = channels
         self.lastCheck = lastCheck
+        self.pending = pending
     }
 
     /// Tolerates missing keys so a future field never resets the store.
@@ -33,6 +50,19 @@ public struct SeenUploads: Codable, Equatable, Sendable {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         channels = (try? container.decodeIfPresent([String: Channel].self, forKey: .channels)) ?? [:]
         lastCheck = try? container.decodeIfPresent(Date.self, forKey: .lastCheck)
+        pending = (try? container.decodeIfPresent([Pending].self, forKey: .pending)) ?? []
+    }
+
+    /// The notification for `videoID` was submitted.
+    public mutating func delivered(_ videoID: String) {
+        pending.removeAll { $0.video.id == videoID }
+    }
+
+    /// Submitting the notification for `videoID` failed; it is dropped after the last attempt.
+    public mutating func deliveryFailed(_ videoID: String) {
+        guard let index = pending.firstIndex(where: { $0.video.id == videoID }) else { return }
+        pending[index].attempts += 1
+        if pending[index].attempts >= NewUploadDetector.maxDeliveryAttempts { pending.remove(at: index) }
     }
 }
 
@@ -46,9 +76,14 @@ public enum NewUploadDetector {
     /// A video published longer ago than this is never announced, even if the store has not seen it
     /// (a channel that reorders its feed or an old upload resurfacing on the subscriptions page).
     public static let maxAge: TimeInterval = 7 * 24 * 60 * 60
+    /// Submissions tried per notification before it is given up.
+    public static let maxDeliveryAttempts = 3
+    /// Undelivered notifications kept; the oldest are dropped first.
+    public static let maxPending = 2 * maxNotificationsPerCheck
 
     public struct Result: Equatable, Sendable {
-        /// Videos to announce, in feed order, deduplicated across sources and capped.
+        /// Videos detected by this check, in feed order, deduplicated across sources and capped.
+        /// They are queued in `state.pending`, which is what gets delivered.
         public var toNotify: [Video]
         /// The state to persist.
         public var state: SeenUploads
@@ -108,6 +143,8 @@ public enum NewUploadDetector {
                 next.channels.count - maxChannels)
             for (key, _) in drop { next.channels.removeValue(forKey: key) }
         }
+        next.pending += toNotify.map { SeenUploads.Pending(video: $0) }
+        if next.pending.count > maxPending { next.pending.removeFirst(next.pending.count - maxPending) }
         return Result(toNotify: toNotify, state: next)
     }
 }

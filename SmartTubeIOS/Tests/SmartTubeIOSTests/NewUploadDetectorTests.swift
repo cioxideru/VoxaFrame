@@ -124,6 +124,31 @@ struct NewUploadDetectorTests {
         #expect(result.state.channels["NEW"] != nil)
     }
 
+    @Test("detected videos are queued; delivery removes them, failures drop them after the limit")
+    func pendingQueue() {
+        var state = NewUploadDetector.evaluate(
+            feeds: [[video("n"), video("m")]], state: seeded(["UC1": ["a"]]), now: now
+        ).state
+        #expect(state.pending.map(\.video.id) == ["n", "m"])
+        state.delivered("n")
+        #expect(state.pending.map(\.video.id) == ["m"])
+        for _ in 1..<NewUploadDetector.maxDeliveryAttempts { state.deliveryFailed("m") }
+        #expect(state.pending.first?.attempts == NewUploadDetector.maxDeliveryAttempts - 1)
+        state.deliveryFailed("m")
+        #expect(state.pending.isEmpty)
+    }
+
+    @Test("the queue keeps only the newest undelivered notifications")
+    func pendingCap() {
+        let old = (0..<NewUploadDetector.maxPending).map { SeenUploads.Pending(video: video("p\($0)")) }
+        var state = seeded(["UC1": ["a"]])
+        state.pending = old
+        let result = NewUploadDetector.evaluate(feeds: [[video("n")]], state: state, now: now)
+        #expect(result.state.pending.count == NewUploadDetector.maxPending)
+        #expect(result.state.pending.last?.video.id == "n")
+        #expect(result.state.pending.first?.video.id == "p1")
+    }
+
     @Test("the store state decodes with missing keys")
     func stateDecoding() throws {
         let empty = try JSONDecoder().decode(SeenUploads.self, from: Data("{}".utf8))

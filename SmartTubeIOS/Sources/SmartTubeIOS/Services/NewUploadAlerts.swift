@@ -17,7 +17,8 @@ protocol UploadFeedSource: Sendable {
 protocol UploadNotificationPosting: Sendable {
     func isAuthorized() async -> Bool
     func requestAuthorization() async -> Bool
-    func post(_ video: Video) async
+    /// Submits the notification; `false` when the system refused it.
+    func post(_ video: Video) async -> Bool
 }
 
 /// Requests and cancels the iOS background refresh. A no-op on macOS.
@@ -96,15 +97,17 @@ struct SystemUploadNotificationPoster: UploadNotificationPosting {
     func isAuthorized() async -> Bool { await LocalNotificationPermission.isAuthorized() }
     func requestAuthorization() async -> Bool { await LocalNotificationPermission.request() }
 
-    func post(_ video: Video) async {
+    func post(_ video: Video) async -> Bool {
         let content = NewUploadNotificationContent.make(for: video)
         if let attachment = await thumbnailAttachment(for: video) { content.attachments = [attachment] }
         let request = UNNotificationRequest(
             identifier: NewUploadNotificationContent.identifier(for: video), content: content, trigger: nil)
         do {
             try await UNUserNotificationCenter.current().add(request)
+            return true
         } catch {
             uploadLog.error("post failed: \(error.localizedDescription, privacy: .public)")
+            return false
         }
     }
 
@@ -285,13 +288,28 @@ public final class NewUploadAlerts {
 
         let result = NewUploadDetector.evaluate(feeds: feeds, state: await store.current(), now: now())
         await store.replace(with: result.state)
-        for video in result.toNotify {
-            await poster.post(video)
-        }
+        let delivered = await deliver(result.state.pending)
         uploadLog.notice(
-            "checked \(feeds.map(\.count).reduce(0, +), privacy: .public) uploads from \(feeds.count, privacy: .public) sources, posted \(result.toNotify.count, privacy: .public)"
+            "checked \(feeds.map(\.count).reduce(0, +), privacy: .public) uploads from \(feeds.count, privacy: .public) sources, detected \(result.toNotify.count, privacy: .public), delivered \(delivered, privacy: .public)"
         )
-        return result.toNotify.count
+        return delivered
+    }
+
+    /// Submits queued notifications one by one, recording each outcome as it happens: a refused
+    /// one stays queued for a later check (up to the attempt limit), and an interruption leaves
+    /// the rest queued.
+    private func deliver(_ pending: [SeenUploads.Pending]) async -> Int {
+        var delivered = 0
+        for item in pending.prefix(NewUploadDetector.maxNotificationsPerCheck) {
+            guard !Task.isCancelled else { break }
+            if await poster.post(item.video) {
+                await store.delivered(item.video.id)
+                delivered += 1
+            } else {
+                await store.deliveryFailed(item.video.id)
+            }
+        }
+        return delivered
     }
 }
 

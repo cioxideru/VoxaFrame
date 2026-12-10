@@ -25,17 +25,25 @@ private final class FakeUploadSource: UploadFeedSource, @unchecked Sendable {
 
 /// Unchecked Sendable: all mutable state is guarded by `lock`.
 private final class FakePoster: UploadNotificationPosting, @unchecked Sendable {
+    /// Decides one submission (may suspend); `nil` accepts every submission at once.
+    typealias Outcome = @Sendable (String) async -> Bool
     private let lock = NSLock()
     private var authorized: Bool
     private let grants: Bool
+    private var attempts: [String] = []
     private var posts: [String] = []
     private var requests = 0
+    private var outcomeHook: Outcome?
     init(authorized: Bool = true, grants: Bool = true) {
         self.authorized = authorized
         self.grants = grants
     }
+    /// Successful submissions.
     var posted: [String] { lock.withLock { posts } }
+    /// Every submission, including refused ones.
+    var attempted: [String] { lock.withLock { attempts } }
     var requestCount: Int { lock.withLock { requests } }
+    func setOutcome(_ hook: Outcome?) { lock.withLock { outcomeHook = hook } }
     // Async protocol witness. swiftlint:disable:next async_without_await
     func isAuthorized() async -> Bool { lock.withLock { authorized } }
     // Async protocol witness. swiftlint:disable:next async_without_await
@@ -46,8 +54,21 @@ private final class FakePoster: UploadNotificationPosting, @unchecked Sendable {
             return grants
         }
     }
-    // Async protocol witness. swiftlint:disable:next async_without_await
-    func post(_ video: Video) async { lock.withLock { posts.append(video.id) } }
+    func post(_ video: Video) async -> Bool {
+        let hook = lock.withLock {
+            attempts.append(video.id)
+            return outcomeHook
+        }
+        let accepted = await hook?(video.id) ?? true
+        if accepted { lock.withLock { posts.append(video.id) } }
+        return accepted
+    }
+}
+
+/// The setting the service reads, changeable mid-test.
+@MainActor
+private final class SettingsBox {
+    var settings = AppSettings()
 }
 
 @MainActor
@@ -79,7 +100,7 @@ private struct Harness {
     let clock: Clock
     let store: SeenUploadsStore
     let alerts: NewUploadAlerts
-    var settings = AppSettings()
+    let settings = SettingsBox()
 
     init(
         enabled: Bool = true, signedIn: Bool = false, yielding: Bool = false, poster: FakePoster = FakePoster()
@@ -95,10 +116,10 @@ private struct Harness {
         alerts = NewUploadAlerts(
             poster: poster, store: store, scheduler: scheduler, now: { clock.now },
             sleep: { _ in throw CancellationError() })
-        settings.newUploadNotificationsEnabled = enabled
-        let snapshot = settings
+        settings.settings.newUploadNotificationsEnabled = enabled
+        let box = settings
         alerts.configure(
-            localSources: [local], accountSource: account, prepareAccount: { signedIn }, settings: { snapshot },
+            localSources: [local], accountSource: account, prepareAccount: { signedIn }, settings: { box.settings },
             playbackYielding: { yielding })
     }
 }
@@ -211,6 +232,55 @@ struct NewUploadAlertsTests {
         #expect(await task.value == 0)
         #expect(harness.poster.posted.isEmpty)
         #expect(await harness.store.current().channels["UC1"]?.videoIDs == ["a"])
+    }
+
+    @Test("a refused notification stays queued and is retried by the next check, up to the attempt limit")
+    func refusedIsRetried() async throws {
+        let harness = try Harness()
+        await harness.alerts.check(.enabled)
+        harness.local.set([video("b"), video("a")])
+        harness.poster.setOutcome { _ in false }
+        #expect(await harness.alerts.check(.background) == 0)
+        #expect(await harness.store.current().pending.map(\.video.id) == ["b"])
+
+        harness.poster.setOutcome(nil)
+        #expect(await harness.alerts.check(.background) == 1)
+        #expect(harness.poster.posted == ["b"])
+        #expect(await harness.store.current().pending.isEmpty)
+    }
+
+    @Test("a notification that keeps failing is given up after the attempt limit")
+    func failingIsDropped() async throws {
+        let harness = try Harness()
+        await harness.alerts.check(.enabled)
+        harness.local.set([video("b"), video("a")])
+        harness.poster.setOutcome { _ in false }
+        for _ in 0..<NewUploadDetector.maxDeliveryAttempts { await harness.alerts.check(.background) }
+        #expect(harness.poster.attempted == Array(repeating: "b", count: NewUploadDetector.maxDeliveryAttempts))
+        #expect(await harness.store.current().pending.isEmpty)
+        await harness.alerts.check(.background)
+        #expect(harness.poster.attempted.count == NewUploadDetector.maxDeliveryAttempts)
+    }
+
+    @Test("an interruption mid-batch keeps the undelivered rest for the next check")
+    func interruptedBatch() async throws {
+        let harness = try Harness()
+        await harness.alerts.check(.enabled)
+        harness.local.set([video("b"), video("c"), video("a")])
+        // The task expires while "b" is being submitted (the submission itself completes).
+        harness.poster.setOutcome { _ in
+            withUnsafeCurrentTask { $0?.cancel() }
+            return true
+        }
+        let alerts = harness.alerts
+        #expect(await Task { await alerts.check(.background) }.value == 1)
+        #expect(harness.poster.posted == ["b"])
+        #expect(await harness.store.current().pending.map(\.video.id) == ["c"])
+
+        harness.poster.setOutcome(nil)
+        await harness.alerts.check(.background)
+        #expect(harness.poster.posted == ["b", "c"])
+        #expect(await harness.store.current().pending.isEmpty)
     }
 
     @Test("notification content groups by channel and opens the video")

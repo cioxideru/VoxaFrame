@@ -35,6 +35,16 @@ public actor SeenUploadsStore: UserDefaultsBackedStore {
         persist()
     }
 
+    public func delivered(_ videoID: String) {
+        value.delivered(videoID)
+        persist()
+    }
+
+    public func deliveryFailed(_ videoID: String) {
+        value.deliveryFailed(videoID)
+        persist()
+    }
+
     /// Forgets everything, so the next check seeds again (used when the feature is turned off).
     public func reset() {
         value = SeenUploads()
