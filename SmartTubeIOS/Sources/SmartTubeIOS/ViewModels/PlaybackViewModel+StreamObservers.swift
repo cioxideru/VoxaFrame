@@ -83,19 +83,19 @@ extension PlaybackViewModel {
                 try? await Task.sleep(for: PlaybackTuning.qualityRampDelay)
                 guard let self, !Task.isCancelled else { return }
                 self.timeToHighQualityMs = Int(Date().timeIntervalSince(self.videoLoadStartedAt) * 1000)
-                // Reset to system default so scrubbing has a comfortable
-                // forward buffer after the first frame is on screen.
-                item?.preferredForwardBufferDuration = 0
+                // After the first frame, buffer minutes ahead: scrubbing has lookahead and a weak
+                // network can refill during playback.
+                item?.releaseStartupForwardBuffer()
                 if let height = targetMaxH {
                     let hf = CGFloat(height)
                     item?.preferredMaximumResolution = CGSize(width: hf * 4, height: hf)
                     item?.preferredPeakBitRate = self.peakBitRate(for: height)
-                    playerLog.notice("[fast-start] ABR ramp → \(height)p + buffer unconstrained")
+                    playerLog.notice("[fast-start] ABR ramp → \(height)p + steady buffer")
                 } else {
                     item?.preferredMaximumResolution = .zero
                     item?.preferredPeakBitRate = 0
                     playerLog.notice(
-                        "[fast-start] ABR ramp → Auto (unconstrained) + buffer unconstrained")
+                        "[fast-start] ABR ramp → Auto (unconstrained) + steady buffer")
                 }
             }
         }

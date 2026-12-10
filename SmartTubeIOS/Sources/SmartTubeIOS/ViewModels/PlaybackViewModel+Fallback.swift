@@ -84,12 +84,12 @@ extension PlaybackViewModel {
             // fix11: Fast-start — fire readyToPlay after 0.5 s of buffered content.
             // Without this, AVMutableComposition items use the system default heuristic
             // (effectively unconstrained), which adds 0.3–0.5 s to initial buffering.
-            // Reset to system default (0) in a ramp Task so downstream buffering is
-            // not constrained after startup (same pattern as HLS paths).
+            // A ramp Task then sets the steady forward buffer, so buffering is not
+            // constrained after startup (same pattern as HLS paths).
             compositeItem.preferredForwardBufferDuration = 0.5
             Task { [weak compositeItem] in
                 try? await Task.sleep(for: PlaybackTuning.bufferReleaseDelay)
-                compositeItem?.preferredForwardBufferDuration = 0
+                compositeItem?.releaseStartupForwardBuffer()
             }
             // fix235: Guard cancellation and video identity before touching the player.
             guard !Task.isCancelled, currentVideo?.id == video.id else {
@@ -641,13 +641,13 @@ extension PlaybackViewModel {
             try? await Task.sleep(for: PlaybackTuning.qualityRampDelay)
             guard let self, !Task.isCancelled else { return }
             self.timeToHighQualityMs = Int(Date().timeIntervalSince(self.videoLoadStartedAt) * 1000)
-            item?.preferredForwardBufferDuration = 0
+            item?.releaseStartupForwardBuffer()
             if preferredHeight > 0 {
                 item?.preferredMaximumResolution = CGSize(width: 7680, height: preferredHeight)
-                playerLog.notice("[webView/HLS] ABR ramp → \(preferredHeight)p + buffer unconstrained")
+                playerLog.notice("[webView/HLS] ABR ramp → \(preferredHeight)p + steady buffer")
             } else {
                 item?.preferredMaximumResolution = .zero
-                playerLog.notice("[webView/HLS] ABR ramp → Auto (unconstrained) + buffer unconstrained")
+                playerLog.notice("[webView/HLS] ABR ramp → Auto (unconstrained) + steady buffer")
             }
         }
     }

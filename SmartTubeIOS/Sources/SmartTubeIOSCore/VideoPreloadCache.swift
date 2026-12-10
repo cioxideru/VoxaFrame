@@ -264,6 +264,12 @@ public actor VideoPreloadCache {
         drainQueue()
     }
 
+    /// False only after the app's network path monitor reported no usable path; true before its first report.
+    /// Playback stall recovery waits instead of reloading while this is false.
+    public var isNetworkPathUsable: Bool {
+        currentPath.map { $0.status == .satisfied } ?? true
+    }
+
     /// Maximum concurrent prefetch workers for the current network path.
     /// Returns 0 when offline — new prefetches are paused but in-flight tasks continue.
     var networkCap: Int {  // internal for tests

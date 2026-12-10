@@ -333,11 +333,11 @@ extension PlaybackViewModel {
         }
         item.audioTimePitchAlgorithm = .spectral
         // Reduce startup latency: begin playback after 0.5 s of buffered content
-        // (matches the primary HLS path). Reset to system default after readyToPlay.
+        // (matches the primary HLS path). The steady buffer follows after readyToPlay.
         item.preferredForwardBufferDuration = 0.5
         Task { [weak item] in
             try? await Task.sleep(for: PlaybackTuning.bufferReleaseDelay)
-            item?.preferredForwardBufferDuration = 0
+            item?.releaseStartupForwardBuffer()
         }
         if applyHLSHints {
             if let maxH = hlsPolicy.cappedHeight(requested: qualityManager.resolvedHeight(for: effectiveQuality)) {

@@ -166,40 +166,37 @@ extension PlaybackViewModel {
             #if canImport(UIKit)
             self.updateNowPlayingPlayback()
             #endif
-            // Stall recovery: mirror the AVPlayerItemPlaybackStalled path (#193).
-            // Wait 2 s for the system to self-heal (audio route change, interruption
-            // resume, etc.), then nudge the pipeline if still stalled. Guard on
-            // !isPlaying (already set above) rather than isPlaying, and also on
-            // !isSwappingItem to avoid interfering with intentional item swaps.
-            // Capped at PlaybackTuning.maxStallRecoveryAttempts per stall sequence, same as
-            // the notification-based path; escalations are capped per video.
+            // Stall recovery: mirror the AVPlayerItemPlaybackStalled path (#193). The recovery waits while the
+            // network path is down or data still arrives, then nudges the pipeline with a seek in place.
+            // Capped at PlaybackTuning.maxStallRecoveryAttempts per stall sequence, same as the
+            // notification-based path; escalations are capped per video.
             let recoveryCount = self.stallCount
             let elapsed = self.firstRapidStallTime.map { Date().timeIntervalSince($0) } ?? 0
             let isRapidRepeat = elapsed < PlaybackTuning.rapidStallWindow
             let canEscalate =
                 self.exhaustiveRetryTask == nil
                 && self.stallEscalationCount < PlaybackTuning.maxStallEscalationsPerVideo
-            if recoveryCount >= PlaybackTuning.maxStallRecoveryAttempts && isRapidRepeat && canEscalate {
-                // Rapid stall loop: seeks are re-stalling immediately because the
-                // format URL is expired or rate-limited (CDN returns the same broken
-                // URL after each seek). Escalate to exhaustiveRetry instead of
-                // another wasted seek. Guard on exhaustiveRetryTask == nil to avoid
-                // launching duplicate retries if further stalls fire during retry.
-                if let video = self.currentVideo {
-                    playerLog.notice(
-                        "[rateObserver] rapid stall loop — \(recoveryCount) stalls in \(Int(elapsed))s — escalating to exhaustiveRetry"
-                    )
-                    let loopError = NSError(
-                        domain: "SmartTube.PlaybackStall",
-                        code: 2,
-                        userInfo: [
-                            NSLocalizedDescriptionKey:
-                                "Stall loop \(recoveryCount)× in \(Int(elapsed))s — format unrecoverable, escalating"
-                        ]
-                    )
-                    self.stallEscalationCount += 1
-                    self.startExhaustiveRetry(video: video, item: stalledItem, originalError: loopError)
-                }
+            if recoveryCount >= PlaybackTuning.maxStallRecoveryAttempts && isRapidRepeat && canEscalate,
+                let video = self.currentVideo
+            {
+                // Rapid stall loop: seeks may be re-stalling because the format URL is expired or
+                // rate-limited (the CDN returns the same broken URL after each seek). Reload through
+                // exhaustiveRetry instead of another seek, but only once the same patient wait finds the
+                // network up and no data arriving: a slow or absent network is not a broken URL.
+                playerLog.notice(
+                    "[rateObserver] rapid stall loop — \(recoveryCount) stalls in \(Int(elapsed))s — reload unless data arrives"
+                )
+                let loopError = NSError(
+                    domain: "SmartTube.PlaybackStall",
+                    code: 2,
+                    userInfo: [
+                        NSLocalizedDescriptionKey:
+                            "Stall loop \(recoveryCount)× in \(Int(elapsed))s — format unrecoverable, escalating"
+                    ]
+                )
+                self.scheduleStallRecovery(
+                    item: stalledItem, recoveryCount: recoveryCount, trigger: "rateObserver",
+                    action: .reload(video: video, error: loopError))
             } else if recoveryCount <= PlaybackTuning.maxStallRecoveryAttempts {
                 self.scheduleStallRecovery(
                     item: stalledItem, recoveryCount: recoveryCount, trigger: "rateObserver")
@@ -207,39 +204,81 @@ extension PlaybackViewModel {
         }
     }
 
-    /// After a stall, waits for the system to self-heal, then seeks in place to flush the
-    /// pipeline and restores the rate. The single recovery path for both the rate observer
-    /// and `AVPlayerItemPlaybackStalled`; a newer stall replaces a pending recovery.
+    /// What a stall recovery does once its wait ends: seek in place, or reload the video (rapid stall loop).
+    enum StallRecoveryAction {
+        case seek
+        case reload(video: Video, error: Error)
+    }
+
+    /// After a stall, waits for the system to self-heal, then seeks in place to flush the pipeline and restores
+    /// the rate (or reloads, for `.reload`). The wait lasts while the network path is down or the item keeps
+    /// loading data (`StallWaitTracker`). The single recovery path for both the rate observer and
+    /// `AVPlayerItemPlaybackStalled`; a newer stall replaces a pending recovery.
     /// Does nothing if the video, the item or `isPlaying` changed in the meantime. The rate
     /// observer has already set `isPlaying = false`, so a later deliberate pause leaves
     /// `isPlaying` unchanged; every deliberate pause (suspend, background, interruption,
     /// remote/sleep-timer pause, voice-over hold, output-device loss) therefore calls
     /// `cancelStallRecovery()` explicitly. A user resume during the wait still skips the nudge.
-    func scheduleStallRecovery(item: AVPlayerItem?, recoveryCount: Int, trigger: String) {
+    func scheduleStallRecovery(
+        item: AVPlayerItem?, recoveryCount: Int, trigger: String, action: StallRecoveryAction = .seek
+    ) {
         let videoId = currentVideo?.id
         let expectedIsPlaying = isPlaying
         stallRecoveryTask?.cancel()
         stallRecoveryGeneration += 1
         let generation = stallRecoveryGeneration
+        let environment = stallRecoveryEnvironment
+        let tracker = item.map { StallWaitTracker(now: environment.now(), sample: environment.progress($0)) }
         stallRecoveryTask = Task { @MainActor [weak self, weak item] in
-            try? await Task.sleep(nanoseconds: PlaybackTuning.stallRecoveryDelayNanoseconds)
-            guard let self, !Task.isCancelled, let item,
-                self.player.currentItem === item, self.currentVideo?.id == videoId,
-                self.isPlaying == expectedIsPlaying, self.player.rate == 0,
-                !self.isQualityChangePending, !self.isSwappingItem
+            guard let tracker else { return }
+            let shouldAct = await environment.waitOutStall(tracker: tracker) { [weak self, weak item] in
+                guard let self, let item,
+                    self.stallRecoveryStillApplies(
+                        to: item, videoId: videoId, expectedIsPlaying: expectedIsPlaying, generation: generation)
+                else { return nil }
+                return environment.progress(item)
+            }
+            guard shouldAct, let self, !Task.isCancelled, let item,
+                self.stallRecoveryStillApplies(
+                    to: item, videoId: videoId, expectedIsPlaying: expectedIsPlaying, generation: generation)
             else { return }
-            let seekT = self.currentTime
-            playerLog.notice("[\(trigger)] recovery#\(recoveryCount): seeking to \(seekT)s to flush pipeline")
-            self.player.seek(
-                to: CMTime(seconds: seekT, preferredTimescale: 600),
-                toleranceBefore: .zero,
-                toleranceAfter: CMTime(seconds: 1, preferredTimescale: 600)
-            ) { [weak self, weak item] _ in
-                Task { @MainActor [weak self, weak item] in
-                    self?.completeStallRecoverySeek(
-                        generation: generation, item: item, expectedIsPlaying: expectedIsPlaying,
-                        recoveryCount: recoveryCount, trigger: trigger)
-                }
+            switch action {
+            case .reload(let video, let error):
+                playerLog.notice(
+                    "[\(trigger)] recovery#\(recoveryCount): no data arriving — escalating to exhaustiveRetry")
+                self.stallEscalationCount += 1
+                self.startExhaustiveRetry(video: video, item: item, originalError: error)
+            case .seek:
+                self.seekToRecoverStall(
+                    item: item, generation: generation, expectedIsPlaying: expectedIsPlaying,
+                    recoveryCount: recoveryCount, trigger: trigger)
+            }
+        }
+    }
+
+    /// The stall this recovery was scheduled for is still the player's state: same item and video, still silent,
+    /// no transport change, and no newer recovery.
+    func stallRecoveryStillApplies(
+        to item: AVPlayerItem, videoId: String?, expectedIsPlaying: Bool, generation: Int
+    ) -> Bool {
+        generation == stallRecoveryGeneration && player.currentItem === item && currentVideo?.id == videoId
+            && isPlaying == expectedIsPlaying && player.rate == 0 && !isQualityChangePending && !isSwappingItem
+    }
+
+    private func seekToRecoverStall(
+        item: AVPlayerItem, generation: Int, expectedIsPlaying: Bool, recoveryCount: Int, trigger: String
+    ) {
+        let seekT = currentTime
+        playerLog.notice("[\(trigger)] recovery#\(recoveryCount): seeking to \(seekT)s to flush pipeline")
+        player.seek(
+            to: CMTime(seconds: seekT, preferredTimescale: 600),
+            toleranceBefore: .zero,
+            toleranceAfter: CMTime(seconds: 1, preferredTimescale: 600)
+        ) { [weak self, weak item] _ in
+            Task { @MainActor [weak self, weak item] in
+                self?.completeStallRecoverySeek(
+                    generation: generation, item: item, expectedIsPlaying: expectedIsPlaying,
+                    recoveryCount: recoveryCount, trigger: trigger)
             }
         }
     }

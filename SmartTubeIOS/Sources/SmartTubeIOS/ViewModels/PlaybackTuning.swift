@@ -31,7 +31,16 @@ enum PlaybackTuning {
     static let qualityRampDelay: Duration = .milliseconds(800)
     static let qualityUpgradeDelayNanoseconds: UInt64 = 700_000_000
     static let poTokenPrefetchTimeoutNanoseconds: UInt64 = 2_000_000_000
-    static let stallRecoveryDelayNanoseconds: UInt64 = 2_000_000_000
+    /// After start-up, a streamed item buffers minutes ahead so a weak network can refill it during playback.
+    static let steadyForwardBufferSeconds: TimeInterval = 240
+    /// A stall first waits this long for the player to heal itself.
+    static let stallRecoveryDelay: Duration = .seconds(2)
+    /// How often a waiting stall recovery re-reads the network path and the item's loading progress.
+    static let stallRecoveryPollInterval: Duration = .seconds(1)
+    /// A stalled item that receives no data for this long is nudged (or reloaded after a rapid stall loop).
+    static let stallNoProgressTimeout: TimeInterval = 10
+    /// A stalled item holding this much media ahead of the playhead is stuck, not starved: nudge it.
+    static let stallStuckBufferedAhead: TimeInterval = 15
     /// Stalls closer together than this on one item count as a rapid stall loop.
     static let rapidStallWindow: TimeInterval = 30
     /// Seek-in-place recoveries attempted per stall sequence before giving up or escalating.

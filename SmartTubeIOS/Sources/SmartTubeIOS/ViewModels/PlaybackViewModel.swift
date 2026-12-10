@@ -350,6 +350,8 @@ public final class PlaybackViewModel {
     @ObservationIgnored var stallRecoveryGeneration = 0
     /// Rapid-stall-loop escalations to exhaustiveRetry for the current video; reset in load().
     var stallEscalationCount = 0
+    /// Clock, network path and item progress a stall recovery waits on; tests inject fakes.
+    @ObservationIgnored var stallRecoveryEnvironment = StallRecoveryEnvironment.live
     var qualityTask: Task<Void, Never>? {
         get { qualityManager.qualityTask }
         set { qualityManager.qualityTask = newValue }
