@@ -249,9 +249,12 @@ extension InnerTubeAPI {
             ?? (reelEndpoint?["channelId"] as? String)
             ?? lockupChannelID(metaRows)
 
-        // thumbnail: contentImage.thumbnailViewModel.image.thumbnails
+        // thumbnail: contentImage.thumbnailViewModel.image.thumbnails, or image.sources in newer responses
+        // (channel Videos tab).
         let thumbVM = (lockup["contentImage"] as? [String: Any])?["thumbnailViewModel"] as? [String: Any]
-        let thumbnails = (thumbVM?["image"] as? [String: Any])?["thumbnails"] as? [[String: Any]]
+        let thumbImage = thumbVM?["image"] as? [String: Any]
+        let thumbnails =
+            (thumbImage?["thumbnails"] as? [[String: Any]]) ?? (thumbImage?["sources"] as? [[String: Any]])
         let thumbURL = thumbnails?.last.flatMap { $0["url"] as? String }.flatMap { URL(string: $0) }
 
         // isShort: only one signal currently (reelWatchEndpoint) — unlike parseVideoRenderer's
@@ -285,14 +288,17 @@ extension InnerTubeAPI {
             }
         }
 
-        let publishedAt = lockupPublishedDate(statsRows)
+        let published = lockupPublished(statsRows)
 
         return Video(
             id: videoId, title: title, channelTitle: channelTitle, channelId: channelId,
             thumbnailURL: thumbURL, duration: nil,
             viewCount: lockupViewCount(statsRows),
-            publishedAt: publishedAt,
-            isLive: false, isShort: isShort, badges: []
+            publishedAt: published?.date,
+            publishedTimeText: published?.text,
+            isLive: false, isShort: isShort,
+            watchProgress: Self.lockupWatchProgress(thumbnailViewModel: thumbVM),
+            badges: []
         )
     }
 
@@ -390,15 +396,38 @@ extension InnerTubeAPI {
         return false
     }
 
-    private func lockupPublishedDate(_ statsRows: [[String: Any]]) -> Date? {
+    /// The first stats part that reads as a relative date ("2 years ago", "Streamed 3 days ago"), with its text.
+    private func lockupPublished(_ statsRows: [[String: Any]]) -> (date: Date, text: String)? {
         for row in statsRows {
             guard let parts = row["metadataParts"] as? [[String: Any]] else { continue }
             for part in parts {
                 guard let text = part["text"] as? [String: Any],
                     let str = text["content"] as? String ?? extractText(text)
                 else { continue }
-                if let date = parseRelativeDate(str) { return date }
+                if let date = parseRelativeDate(str) { return (date, str) }
             }
+        }
+        return nil
+    }
+
+    /// YouTube's resume progress on a view-model thumbnail (`lockupViewModel`) as a 0...1 fraction:
+    /// `overlays[].thumbnailBottomOverlayViewModel.progressBar.thumbnailOverlayProgressBarViewModel.startPercent`
+    /// (0-100), the same bar directly under `overlays[]`, or a legacy `thumbnailOverlayResumePlaybackRenderer`.
+    /// Nil when absent or 0: anonymous responses never carry it.
+    static func lockupWatchProgress(thumbnailViewModel: [String: Any]?) -> Double? {
+        guard let overlays = thumbnailViewModel?["overlays"] as? [[String: Any]] else { return nil }
+        for overlay in overlays {
+            let bottomBar =
+                ((overlay["thumbnailBottomOverlayViewModel"] as? [String: Any])?["progressBar"] as? [String: Any])?[
+                    "thumbnailOverlayProgressBarViewModel"] as? [String: Any]
+            let percent: NSNumber? =
+                if let bar = overlay["thumbnailOverlayProgressBarViewModel"] as? [String: Any] ?? bottomBar {
+                    bar["startPercent"] as? NSNumber
+                } else {
+                    (overlay["thumbnailOverlayResumePlaybackRenderer"] as? [String: Any])?["percentDurationWatched"]
+                        as? NSNumber
+                }
+            if let value = percent?.doubleValue, value > 0 { return min(value, 100) / 100 }
         }
         return nil
     }
@@ -431,6 +460,8 @@ extension InnerTubeAPI {
                 guard let text = part["text"] as? [String: Any],
                     let str = text["content"] as? String ?? extractText(text)
                 else { continue }
+                // The age part's digits ("2 years ago") are never a view count.
+                guard parseRelativeDate(str) == nil else { continue }
                 if let count = extractNumber(str) { return count }
             }
         }

@@ -339,8 +339,13 @@ extension InnerTubeAPI {
     /// `useCookies: false` sends none of the cookie store's cookies: the full-screen Shorts feed's anonymous fallback
     /// search (PLAN-0052). Such a request also logs an InnerTube `error` by its numeric code only, as its answer can
     /// echo the continuation.
+    ///
+    /// `useWebSession: true` signs the request the way the account's web requests are signed (SAPISIDHASH, the
+    /// web-session cookies and the Brand Account's `X-Goog-Pageid`) so the WEB client answers with per-viewer data
+    /// such as resume progress (PLAN-0058). Only while signed in with a SAPISID; anonymous requests are unchanged.
     func post(
-        endpoint: String, body: [String: Any], useAuth: Bool = false, useCookies: Bool = true
+        endpoint: String, body: [String: Any], useAuth: Bool = false, useCookies: Bool = true,
+        useWebSession: Bool = false
     ) async throws -> [String: Any] {
         guard var comps = URLComponents(url: baseURL.appendingPathComponent(endpoint), resolvingAgainstBaseURL: false)
         else {
@@ -358,12 +363,18 @@ extension InnerTubeAPI {
         request.setValue("https://www.youtube.com", forHTTPHeaderField: "Origin")
         request.setValue(InnerTubeClients.Web.nameID, forHTTPHeaderField: "X-YouTube-Client-Name")
         request.setValue(InnerTubeClients.Web.version, forHTTPHeaderField: "X-YouTube-Client-Version")
+        var authLabel = "no"
         if let token = resolvedToken {
             request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
             activeChannel.apply(to: &request)
+            authLabel = "yes"
+        } else if useWebSession, useCookies, let sid = webSessionSAPISID {
+            request.setValue(Self.sapisidhash(sapisid: sid), forHTTPHeaderField: "Authorization")
+            request.setValue("1", forHTTPHeaderField: "X-Origin")
+            activeChannel.apply(to: &request)
+            authLabel = "sapisidhash"
         }
         request.httpBody = try JSONSerialization.data(withJSONObject: body)
-        let authLabel = resolvedToken != nil ? "yes" : "no"
         tubeLog.notice("POST /\(endpoint, privacy: .public) [WEB] auth=\(authLabel, privacy: .public)")
         let (data, response) = try await session.data(for: request)
         let statusCode = (response as? HTTPURLResponse)?.statusCode ?? 0

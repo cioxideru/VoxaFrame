@@ -12,15 +12,19 @@ public final class ActiveChannel: Sendable {
 
     static let headerField = "X-Goog-Pageid"
 
-    private let state = OSAllocatedUnfairLock<String?>(initialState: nil)
+    private let state = OSAllocatedUnfairLock<(pageId: String?, generation: Int)>(initialState: (nil, 0))
 
     public init() {}
 
     /// nil = the primary account (no header).
-    public var pageId: String? { state.withLock { $0 } }
+    public var pageId: String? { state.withLock { $0.pageId } }
+
+    /// Grows with every selection, so work started for one selection can tell that the account changed even
+    /// when it changed back (A → B → A) before the work ended (PLAN-0058).
+    public var generation: Int { state.withLock { $0.generation } }
 
     public func set(pageId: String?) {
-        state.withLock { $0 = pageId }
+        state.withLock { $0 = (pageId, $0.generation + 1) }
     }
 
     /// Adds `X-Goog-Pageid` when a Brand Account is selected. Call only on requests that carry the

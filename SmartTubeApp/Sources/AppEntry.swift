@@ -16,6 +16,8 @@ struct AppEntry: App {
 
     // Declared without default values so that init() can build them from settingsStore.
     @State private var api: InnerTubeAPI
+    /// Publishes token, SAPISID and sign-in session to `api` as one ordered pair (PLAN-0058).
+    @State private var authSessionPublisher: AuthSessionPublisher
     @State private var authService: AuthService
     @State private var homeViewModel: HomeViewModel
     @State private var browseViewModel: BrowseViewModel
@@ -63,6 +65,7 @@ struct AppEntry: App {
         let homeViewModel = HomeViewModel(api: api)
         _homeViewModel = State(initialValue: homeViewModel)
         _api = State(initialValue: api)
+        _authSessionPublisher = State(initialValue: AuthSessionPublisher(api: api))
         _authService = State(initialValue: AuthService())
         let browseViewModel = BrowseViewModel(api: api)
         _browseViewModel = State(initialValue: browseViewModel)
@@ -112,6 +115,26 @@ struct AppEntry: App {
         authService.clearSession()
     }
 
+    /// Publishes the current token, SAPISID and sign-in session to the shared API as one pair (PLAN-0058). The API
+    /// accepts no other token once this has run, so code that needs the token set before a request awaits this.
+    @discardableResult
+    private func publishAuthSession() -> Task<Void, Never> {
+        authSessionPublisher.publish(
+            token: authService.accessToken, sapisid: authService.sapisid, sessionID: authService.sessionGeneration)
+    }
+
+    /// Runs `update` after `publication` reaches the API, unless the account's token changed meanwhile: a delayed
+    /// update from an earlier session must not hand its token to a view model.
+    private func afterPublication(
+        _ publication: Task<Void, Never>, of token: String?, _ update: @escaping @MainActor () async -> Void
+    ) {
+        Task {
+            await publication.value
+            guard authService.accessToken == token else { return }
+            await update()
+        }
+    }
+
     var body: some Scene {
         #if os(macOS)
         WindowGroup {
@@ -120,6 +143,10 @@ struct AppEntry: App {
                 .environment(browseViewModel)
                 .environment(homeViewModel)
                 .task(id: authService.sessionState) {
+                    // The API takes only the published token: publish first so Home loads with it.
+                    let token = authService.accessToken
+                    await publishAuthSession().value
+                    guard !Task.isCancelled, authService.accessToken == token else { return }
                     await homeViewModel.updateAuthToken(
                         authService.accessToken, signedIn: authService.isSignedIn,
                         sessionID: authService.sessionGeneration)
@@ -127,15 +154,14 @@ struct AppEntry: App {
                 .environment(settingsStore)
                 .environment(\.innerTubeAPI, api)
                 .onChange(of: authService.accessToken, initial: true) { _, newToken in
-                    Task {
-                        await api.setAuthToken(newToken)
+                    afterPublication(publishAuthSession(), of: newToken) {
                         await browseViewModel.updateAuthToken(
                             newToken, reloadOnSignIn: browseViewModel.currentSection.type != .home)
                     }
                 }
-                .onChange(of: authService.sapisid, initial: true) { _, newSapisid in
-                    Task { await api.setSAPISID(newSapisid) }
-                }
+                .onChange(of: authService.sapisid, initial: true) { _, _ in publishAuthSession() }
+                // A Brand Account switch starts a new session without a new token.
+                .onChange(of: authService.sessionGeneration) { _, _ in publishAuthSession() }
                 .onChange(of: settingsStore.settings.enabledSections) { _, newSections in
                     browseViewModel.configureSections(newSections)
                 }
@@ -179,6 +205,10 @@ struct AppEntry: App {
                 .environment(browseViewModel)
                 .environment(homeViewModel)
                 .task(id: authService.sessionState) {
+                    // The API takes only the published token: publish first so Home loads with it.
+                    let token = authService.accessToken
+                    await publishAuthSession().value
+                    guard !Task.isCancelled, authService.accessToken == token else { return }
                     await homeViewModel.updateAuthToken(
                         authService.accessToken, signedIn: authService.isSignedIn,
                         sessionID: authService.sessionGeneration)
@@ -186,15 +216,14 @@ struct AppEntry: App {
                 .environment(settingsStore)
                 .environment(\.innerTubeAPI, api)
                 .onChange(of: authService.accessToken, initial: true) { _, newToken in
-                    Task {
-                        await api.setAuthToken(newToken)
+                    afterPublication(publishAuthSession(), of: newToken) {
                         await browseViewModel.updateAuthToken(
                             newToken, reloadOnSignIn: browseViewModel.currentSection.type != .home)
                     }
                 }
-                .onChange(of: authService.sapisid, initial: true) { _, newSapisid in
-                    Task { await api.setSAPISID(newSapisid) }
-                }
+                .onChange(of: authService.sapisid, initial: true) { _, _ in publishAuthSession() }
+                // A Brand Account switch starts a new session without a new token.
+                .onChange(of: authService.sessionGeneration) { _, _ in publishAuthSession() }
                 .onChange(of: settingsStore.settings.enabledSections) { _, newSections in
                     browseViewModel.configureSections(newSections)
                 }
@@ -234,6 +263,10 @@ struct AppEntry: App {
                     .environment(browseViewModel)
                     .environment(homeViewModel)
                     .task(id: authService.sessionState) {
+                        // The API takes only the published token: publish first so Home loads with it.
+                        let token = authService.accessToken
+                        await publishAuthSession().value
+                        guard !Task.isCancelled, authService.accessToken == token else { return }
                         await homeViewModel.updateAuthToken(
                             authService.accessToken, signedIn: authService.isSignedIn,
                             sessionID: authService.sessionGeneration)
@@ -244,8 +277,7 @@ struct AppEntry: App {
                         #if os(iOS)
                         playerStateStore.vm.updateAuthToken(newToken)
                         #endif
-                        Task {
-                            await api.setAuthToken(newToken)
+                        afterPublication(publishAuthSession(), of: newToken) {
                             await browseViewModel.updateAuthToken(
                                 newToken, reloadOnSignIn: browseViewModel.currentSection.type != .home)
                         }
@@ -254,8 +286,10 @@ struct AppEntry: App {
                         #if os(iOS)
                         playerStateStore.vm.updateSAPISID(newSapisid)
                         #endif
-                        Task { await api.setSAPISID(newSapisid) }
+                        publishAuthSession()
                     }
+                    // A Brand Account switch starts a new session without a new token.
+                    .onChange(of: authService.sessionGeneration) { _, _ in publishAuthSession() }
                     .onChange(of: settingsStore.settings.enabledSections) { _, newSections in
                         browseViewModel.configureSections(newSections)
                     }
@@ -487,10 +521,9 @@ extension AppEntry {
             return
         }
         Task {
-            // On cold start the authService onChange Task that calls api.setAuthToken
-            // may not have run yet. Set the token explicitly here so the API call
+            // On cold start the session may not have reached the API yet. Publish it here so the API call
             // always has credentials regardless of Task scheduling order.
-            await api.setAuthToken(token)
+            await publishAuthSession().value
             do {
                 try await api.addToWatchLater(videoId: videoID)
                 watchLaterAlert = WatchLaterAlert(

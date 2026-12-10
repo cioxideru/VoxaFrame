@@ -20,8 +20,9 @@ extension InnerTubeAPI {
         var body = makeBody(client: webClientContext)
         body["browseId"] = resolvedId
         tubeLog.notice("fetchChannel browseId=\(resolvedId, privacy: .public)")
-        let data = try await post(endpoint: "browse", body: body)
-        return try parseChannel(from: data, channelId: resolvedId)
+        let data = try await post(endpoint: "browse", body: body, useWebSession: true)
+        let (channel, videos) = try parseChannel(from: data, channelId: resolvedId)
+        return (channel, await fillingProgressFromHistory(videos))
     }
 
     /// Lightweight channel thumbnail fetch.
@@ -54,8 +55,62 @@ extension InnerTubeAPI {
         tubeLog.notice(
             "fetchChannelVideos browseId=\(channelId, privacy: .public) hasContinuation=\(continuationToken != nil, privacy: .public) params=\(videosParams, privacy: .public)"
         )
-        let data = try await post(endpoint: "browse", body: body)
-        return try parseVideoGroup(from: data, title: nil)
+        let data = try await post(endpoint: "browse", body: body, useWebSession: true)
+        return await fillingProgressFromHistory(try parseVideoGroup(from: data, title: nil))
+    }
+
+    // MARK: - History progress for channel videos (PLAN-0058)
+
+    /// Fills channel videos that came without YouTube's progress from the account's History (deduplicated by
+    /// video ID; progress on the video itself always wins). Signed out, or when every video has progress, the
+    /// group is returned as it is. A History read that finishes after a sign-out or an account switch is dropped.
+    func fillingProgressFromHistory(_ group: VideoGroup) async -> VideoGroup {
+        guard let owner = historyProgressOwner, group.videos.contains(where: { $0.watchProgress == nil }) else {
+            return group
+        }
+        let map: [String: Double]
+        if let stored = channelHistoryProgress.progress(for: owner, now: Date()) {
+            map = stored
+        } else {
+            let task =
+                channelHistoryProgress.pendingLoad(for: owner)
+                ?? {
+                    let task = Task { await self.loadHistoryProgressMap(owner: owner) }
+                    channelHistoryProgress.begin(task, owner: owner)
+                    return task
+                }()
+            guard let loaded = await task.value, owner == historyProgressOwner else { return group }
+            channelHistoryProgress.finish(loaded, owner: owner, now: Date())
+            map = loaded
+        }
+        var filled = group
+        filled.videos = HistoryProgressCache.fill(group.videos, from: map)
+        return filled
+    }
+
+    /// The sign-in session and Brand Account selection a History map belongs to; nil when signed out or when the
+    /// token in use is not the published session's. The parts only grow, so switching accounts and back
+    /// (A → B → A) gives a new owner.
+    var historyProgressOwner: String? {
+        guard isOnPublishedSession else { return nil }
+        return "\(signInSession)|\(authSessionID)|\(activeChannel.generation)|\(activeChannel.pageId ?? "")"
+    }
+
+    /// The first `HistoryProgressCache.pageLimit` pages of the account's History as video ID → progress; a failed
+    /// page ends the read with what was loaded so far. Nil when the session or account stopped being `owner`
+    /// before or after any page request: pages of two accounts are never mixed.
+    func loadHistoryProgressMap(owner: String) async -> [String: Double]? {
+        var pages: [[Video]] = []
+        var token: String?
+        for _ in 0..<HistoryProgressCache.pageLimit {
+            guard owner == historyProgressOwner else { return nil }
+            guard !Task.isCancelled, let page = try? await fetchHistory(continuationToken: token) else { break }
+            guard owner == historyProgressOwner else { return nil }
+            pages.append(page.videos)
+            guard let next = page.nextPageToken else { break }
+            token = next
+        }
+        return HistoryProgressCache.progressMap(from: pages)
     }
 
     // MARK: - Private channel helpers
