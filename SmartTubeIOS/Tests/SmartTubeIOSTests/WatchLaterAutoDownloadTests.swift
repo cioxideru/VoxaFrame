@@ -106,12 +106,14 @@ struct WatchLaterAutoDownloadDecisionTests {
         #expect(store.load(identity: "A|primary") == nil)
     }
 
-    @Test func identityNeedsASignedInAccountAndNamesTheChannel() {
-        #expect(WatchLaterAutoDownload.identity(signedIn: false, accountName: "A", pageID: nil) == nil)
-        #expect(WatchLaterAutoDownload.identity(signedIn: true, accountName: nil, pageID: nil) == nil)
-        let primary = WatchLaterAutoDownload.identity(signedIn: true, accountName: "A", pageID: nil)
-        let brand = WatchLaterAutoDownload.identity(signedIn: true, accountName: "A", pageID: "p1")
-        #expect(primary != nil && brand != nil && primary != brand)
+    @Test func identityNeedsAStableAccountIDAndNamesTheChannel() {
+        #expect(WatchLaterAutoDownload.identity(accountID: nil, pageID: nil) == nil)
+        #expect(WatchLaterAutoDownload.identity(accountID: "", pageID: "p1") == nil)
+        let primary = WatchLaterAutoDownload.identity(accountID: "111", pageID: nil)
+        let brand = WatchLaterAutoDownload.identity(accountID: "111", pageID: "p1")
+        // Two accounts that YouTube shows with the same name still have different IDs.
+        let other = WatchLaterAutoDownload.identity(accountID: "222", pageID: nil)
+        #expect(primary != nil && brand != nil && primary != brand && primary != other)
     }
 }
 
@@ -135,16 +137,17 @@ struct WatchLaterAutoDownloadDecisionTests {
 }
 
 @MainActor private final class FakeWatchLater: WatchLaterSource {
-    var signedIn = true
+    /// What `identity()` answers: nil while signed out or without a stable account ID.
+    var account: String? = "A"
     var list: [Video] = []
     var loads = 0
-    var signInChecks = 0
+    var identityChecks = 0
     /// Runs while the list "loads", e.g. to change the network or the account.
     var duringLoad: (@MainActor () -> Void)?
     // Keep the async protocol witness signature. swiftlint:disable:next async_without_await
-    func isSignedIn() async -> Bool {
-        signInChecks += 1
-        return signedIn
+    func identity() async -> String? {
+        identityChecks += 1
+        return account
     }
     // Keep the async protocol witness signature. swiftlint:disable:next async_without_await
     func videos() async throws -> [Video] {
@@ -184,7 +187,7 @@ struct WatchLaterAutoDownloaderTests {
                 notifications: NotificationCenter())
             settings.offlineAutoDownloadWatchLater = true
             if wifi { network.publish(ConnectivityPath(isSatisfied: true)) }
-            downloader.accountChanged(account)
+            source.account = account
         }
 
         @MainActor func configure() {
@@ -261,27 +264,41 @@ struct WatchLaterAutoDownloaderTests {
     }
 
     @Test func eachAccountKeepsItsOwnHandledVideos() async {
-        let fixture = Fixture(handled: ["A": ["a1"]])
+        // Both accounts are called "Alex" on YouTube; only their stable IDs tell them apart.
+        let alexA = WatchLaterAutoDownload.identity(accountID: "111", pageID: nil)
+        let alexB = WatchLaterAutoDownload.identity(accountID: "222", pageID: nil)
+        let fixture = Fixture(handled: ["111|primary": ["a1"]], account: alexA)
         fixture.configure()
         fixture.source.list = [video("a1"), video("a2")]
         #expect(await fixture.downloader.run(force: true) == 1)
         // B's first run is its starting point: its videos are not new, and A's set stays.
-        fixture.downloader.accountChanged("B")
+        fixture.source.account = alexB
         fixture.source.list = [video("b1")]
         #expect(await fixture.downloader.run(force: true) == 0)
-        #expect(fixture.handled.load(identity: "B") == ["b1"])
-        #expect(fixture.handled.load(identity: "A") == ["a1", "a2"])
+        #expect(fixture.handled.load(identity: "222|primary") == ["b1"])
+        #expect(fixture.handled.load(identity: "111|primary") == ["a1", "a2"])
         // Back on A: a2 was handled (even if its download was deleted meanwhile); only a3 is new.
-        fixture.downloader.accountChanged("A")
+        fixture.source.account = alexA
         fixture.source.list = [video("a1"), video("a2"), video("a3")]
         #expect(await fixture.downloader.run(force: true) == 1)
         #expect(fixture.queue.batches.map { $0.map(\.video.id) } == [["a2"], ["a3"]])
     }
 
+    @Test func skipsTheRunWithoutAStableAccountID() async {
+        let fixture = Fixture(account: nil)
+        fixture.source.list = [video("a")]
+        fixture.configure()
+        #expect(await fixture.downloader.run(force: true) == 0)
+        #expect(fixture.source.loads == 0)
+        #expect(fixture.queue.batches.isEmpty)
+        #expect(fixture.handled.load(identity: "A") == [])
+        #expect(fixture.downloader.isPending)
+    }
+
     @Test func discardsAListLoadedWhileTheAccountChanged() async {
         let fixture = Fixture()
         fixture.source.list = [video("a")]
-        fixture.source.duringLoad = { fixture.downloader.accountChanged("B") }
+        fixture.source.duringLoad = { fixture.source.account = "B" }
         fixture.configure()
         #expect(await fixture.downloader.run() == 0)
         #expect(fixture.queue.batches.isEmpty)
@@ -315,23 +332,41 @@ struct WatchLaterAutoDownloaderTests {
         #expect(!fixture.downloader.isPending)
     }
 
-    @Test func anActivationCheckWaitsForTheAccountAndTheToken() async {
+    @Test func anActivationCheckWaitsForTheAccount() async {
         let fixture = Fixture(account: nil)
         fixture.source.list = [video("a")]
-        fixture.source.signedIn = false
         fixture.configure()
         #expect(await fixture.downloader.run() == 0)
         #expect(fixture.downloader.isPending)
-        // The account is known, the API token not yet.
-        fixture.downloader.accountChanged("A")
-        #expect(await wait { fixture.source.signInChecks == 2 && !fixture.downloader.isRunning })
-        #expect(fixture.source.loads == 0)
-        #expect(fixture.downloader.isPending)
-        fixture.source.signedIn = true
+        // The token is applied and the account ID read: a retry (on the sign-in or channel notification) runs it.
+        fixture.source.account = "A"
         let retry = fixture.downloader.retryIfPending()
         #expect(await retry?.value == 1)
         #expect(!fixture.downloader.isPending)
         #expect(fixture.downloader.retryIfPending() == nil)
+    }
+
+    @Test func aSignInNotificationRetriesAPendingCheck() async {
+        let center = NotificationCenter()
+        let queue = FakeBatchQueue()
+        let source = FakeWatchLater()
+        source.account = nil
+        source.list = [video("a")]
+        let network = NetworkConnectivity()
+        network.publish(ConnectivityPath(isSatisfied: true))
+        let downloader = WatchLaterAutoDownloader(
+            queue: queue, handled: MemoryHandled(["A": []]), connectivity: network, notifications: center)
+        var settings = AppSettings()
+        settings.offlineAutoDownloadWatchLater = true
+        downloader.configure(source: source) { settings }
+        #expect(await downloader.run() == 0)
+        source.account = "A"
+        let deadline = ContinuousClock.now.advanced(by: .seconds(3))
+        while queue.batches.isEmpty, ContinuousClock.now < deadline {
+            center.post(name: .innerTubeAuthDidChange, object: nil)
+            await Task.yield()
+        }
+        #expect(queue.batches.count == 1)
     }
 }
 

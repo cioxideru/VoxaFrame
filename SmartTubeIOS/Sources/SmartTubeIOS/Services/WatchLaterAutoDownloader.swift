@@ -24,8 +24,9 @@ extension OfflineCoordinator: OfflineBatchQueuing {
 
 /// Where the auto-download reads Watch Later from.
 @MainActor protocol WatchLaterSource: AnyObject {
-    /// True once the API sends the sign-in token with its requests.
-    func isSignedIn() async -> Bool
+    /// The signed-in account and channel (`WatchLaterAutoDownload.identity`); nil while signed out, before the token
+    /// is applied, or when the account's stable ID is unavailable.
+    func identity() async -> String?
     /// Every page of Watch Later, in its order.
     func videos() async throws -> [Video]
 }
@@ -34,7 +35,10 @@ extension OfflineCoordinator: OfflineBatchQueuing {
 @MainActor final class InnerTubeWatchLaterSource: WatchLaterSource {
     private let api: InnerTubeAPI
     init(api: InnerTubeAPI) { self.api = api }
-    func isSignedIn() async -> Bool { await api.isSignedIn }
+    func identity() async -> String? {
+        let accountID = await api.accountSubject()
+        return WatchLaterAutoDownload.identity(accountID: accountID, pageID: await api.activePageID)
+    }
     func videos() async throws -> [Video] {
         let model = PlaylistViewModel(api: api)
         guard await model.loadAllPages(playlistId: WatchLaterAutoDownload.playlistID) else {
@@ -61,8 +65,6 @@ extension OfflineCoordinator: OfflineBatchQueuing {
     private(set) var isRunning = false
     private let notifications: NotificationCenter
     private var lastRun: Date?
-    /// The signed-in account and channel, from `WatchLaterAutoDownload.identity`; nil while signed out or unknown.
-    private(set) var accountIdentity: String?
     /// A check was asked for but could not run yet.
     private(set) var isPending = false
 
@@ -97,6 +99,12 @@ extension OfflineCoordinator: OfflineBatchQueuing {
                     retryIfPending()
                 }
             },
+            Task { [weak self, notifications] in
+                for await _ in notifications.notifications(named: .activeChannelDidChange) {
+                    guard let self else { return }
+                    retryIfPending()
+                }
+            },
             Task { [weak self, connectivity] in
                 for await _ in connectivity.paths() {
                     guard let self else { return }
@@ -115,13 +123,6 @@ extension OfflineCoordinator: OfflineBatchQueuing {
     @discardableResult func retryIfPending() -> Task<Int, Never>? {
         guard isPending else { return nil }
         return Task { await run() }
-    }
-
-    /// The signed-in account or its selected channel changed (RootView reports it).
-    func accountChanged(_ identity: String?) {
-        guard identity != accountIdentity else { return }
-        accountIdentity = identity
-        retryIfPending()
     }
 
     /// Turning the setting on takes the current Watch Later as the starting point; turning it off forgets it.
@@ -143,10 +144,10 @@ extension OfflineCoordinator: OfflineBatchQueuing {
         if !force, let lastRun, now().timeIntervalSince(lastRun) < WatchLaterAutoDownload.minimumInterval {
             return 0
         }
-        guard let identity = accountIdentity, networkAllows(current) else { return wait() }
+        guard networkAllows(current) else { return wait() }
         isRunning = true
         defer { isRunning = false }
-        guard await source.isSignedIn(), await queue.waitUntilReady() else { return wait() }
+        guard let identity = await source.identity(), await queue.waitUntilReady() else { return wait() }
         let videos: [Video]
         do { videos = try await source.videos() } catch {
             watchLaterAutoLog.error("Watch Later auto-download could not load the list: \(error.localizedDescription)")
@@ -155,7 +156,7 @@ extension OfflineCoordinator: OfflineBatchQueuing {
         // The person may have turned it off, switched accounts or lost Wi-Fi while the list loaded.
         let latest = settings()
         guard latest.offlineAutoDownloadWatchLater else { return 0 }
-        guard accountIdentity == identity else {
+        guard await source.identity() == identity else {
             watchLaterAutoLog.notice("Watch Later auto-download discarded a list loaded for another account")
             return wait()
         }

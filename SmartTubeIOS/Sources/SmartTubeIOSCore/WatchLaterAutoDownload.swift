@@ -33,11 +33,12 @@ public enum WatchLaterAutoDownload {
         return Decision(queue: fitting, handled: next, deferredForSpace: plan.items.count - fitting.count)
     }
 
-    /// The account a run belongs to: the Google account plus the selected channel (Brand Account), nil while signed out
-    /// or before the account is known. Handled videos are kept per identity, so switching accounts never mixes them.
-    public static func identity(signedIn: Bool, accountName: String?, pageID: String?) -> String? {
-        guard signedIn, let accountName, !accountName.isEmpty else { return nil }
-        return "\(accountName)|\(pageID ?? "primary")"
+    /// The account a run belongs to: the Google account's stable ID (`InnerTubeAPI.accountSubject()`, never the
+    /// display name, which two accounts can share) plus the selected channel (Brand Account). Nil without an account
+    /// ID: the run is then skipped rather than guessed. Handled videos are kept per identity.
+    public static func identity(accountID: String?, pageID: String?) -> String? {
+        guard let accountID, !accountID.isEmpty else { return nil }
+        return "\(accountID)|\(pageID ?? "primary")"
     }
 }
 

@@ -30,6 +30,8 @@ public actor InnerTubeAPI {
     /// The sign-in `authToken` belongs to: a token set after none (a sign-out sets nil) starts the next one, a
     /// refreshed token keeps it. A Shorts sequence continuation is bound to it (PLAN-0052).
     var signInSession = 0
+    /// The Google account ID read for `signInSession` (see `accountSubject()`).
+    var accountSubjectCache: (session: Int, subject: String)?
     /// SAPISID cookie value from YouTube.com web session (set via OAuthLogin/MergeSession).
     /// Used by postWebCreator to compute SAPISIDHASH for WEB_CREATOR requests on www.youtube.com.
     var sapisid: String?

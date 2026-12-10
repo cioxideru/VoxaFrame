@@ -21,11 +21,6 @@ public struct RootView: View {
 
     public init() {}
 
-    private var watchLaterIdentity: String? {
-        WatchLaterAutoDownload.identity(
-            signedIn: auth.isSignedIn, accountName: auth.accountName, pageID: auth.activePageId)
-    }
-
     public var body: some View {
         @Bindable var browseVM = browseVM
         // Explicitly read cardDownloadService.state in body so SwiftUI's
@@ -52,8 +47,6 @@ public struct RootView: View {
         } action: {
             isLandscapeLayout = $0
         }
-        // The Watch Later auto-download keeps its handled videos per account and channel.
-        .task(id: watchLaterIdentity) { WatchLaterAutoDownloader.shared.accountChanged(watchLaterIdentity) }
         .tint(store.settings.accentColor.color)
         .preferredColorScheme(store.settings.themeName.colorScheme)
         #if !os(tvOS) && ENABLE_DOWNLOADS
