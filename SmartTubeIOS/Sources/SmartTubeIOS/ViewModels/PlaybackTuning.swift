@@ -56,4 +56,11 @@ enum PlaybackTuning {
     static let hlsManifestTimeout: TimeInterval = 20
     static let playlistProbeTimeout: TimeInterval = 8
     static let segmentProbeTimeout: TimeInterval = 5
+    /// A hidden-WKWebView HLS extraction gives up after this long. A warm extraction takes
+    /// 2–5 s; a cold one used to run to 40 s, which kept "Still loading…" on screen for
+    /// videos no source can play (OQ-0031).
+    static let webViewExtractionTimeout: TimeInterval = 10
+    /// Once the legacy fallbacks have run this long, the serial WKWebView retry and the
+    /// second and third client rounds are skipped and the error is shown.
+    static let legacyFallbackBudget: Duration = .seconds(12)
 }

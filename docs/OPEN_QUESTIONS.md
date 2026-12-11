@@ -538,7 +538,11 @@ Owners below are roles for follow-up, not evidence that someone has accepted a n
   (`bytes=0-`, which AVFoundation sends) and to ranges of 8 MiB or more, and after about 18 MB read
   in seconds it refuses every range away from the read position. Merging them would need a resource
   loader that reads in bounded chunks at playback pace; that is unproven.
-- Next step: recheck `WamfG5QiDqQ` (or the next video that fails this way) a day later to learn
-  whether the 404s clear by themselves; if they persist, decide between a paced chunked loader and
-  shortening the WKWebView waits so the error appears sooner. Acceptance: such a video plays or
-  shows its error within 15 s.
+- Waits shortened (decided 2026-12-11): a WKWebView extraction gives up after
+  `PlaybackTuning.webViewExtractionTimeout` (10 s, was 40 s), and after
+  `PlaybackTuning.legacyFallbackBudget` (12 s) the serial extraction and the second and third
+  client rounds are skipped. A cold WKWebView extraction (historically up to 40 s) can no longer
+  win; time to the error on a device is NOT RUN (the iPad was locked).
+- Next step: on the iPad, time `WamfG5QiDqQ` (or the next video that fails this way) from tap to
+  error, and recheck a day later whether its 404s cleared by themselves. Acceptance: such a video
+  plays or shows its error within 15 s.

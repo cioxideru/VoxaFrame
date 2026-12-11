@@ -116,9 +116,11 @@ final class YouTubeWebViewHLSExtractor: NSObject {
     /// the `hlsManifestUrl` from that response.
     ///
     /// - Parameter videoId: The YouTube video ID.
-    /// - Parameter timeoutSeconds: How long to wait before giving up. Default 20 s.
+    /// - Parameter timeoutSeconds: How long to wait before giving up (`PlaybackTuning.webViewExtractionTimeout`).
     /// - Returns: The HLS master manifest URL (may include `spc=`), or `nil` on failure/timeout.
-    func extractHLSURL(videoId: String, timeoutSeconds: Double = 40) async -> URL? {
+    func extractHLSURL(
+        videoId: String, timeoutSeconds: Double = PlaybackTuning.webViewExtractionTimeout
+    ) async -> URL? {
         idleCleanup.beginUse()
         defer { idleCleanup.endUse { [weak self] in self?.releaseIdleWebView() } }
         // Cancel any pending extraction before starting a new one.

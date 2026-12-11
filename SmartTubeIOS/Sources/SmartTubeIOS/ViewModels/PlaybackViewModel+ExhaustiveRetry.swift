@@ -51,8 +51,9 @@ extension PlaybackViewModel {
         }
         // VISIONOS is the JS-less client NewPipe takes all streams from: token-free HLS
         // that AVPlayer plays natively (VP9 through 2160p, else H.264 through 1080p). Tried first on every
-        // platform — the WKWebView/BotGuard paths below can each wait up to 40 s.
+        // platform — the WKWebView/BotGuard paths below wait up to `PlaybackTuning.webViewExtractionTimeout`.
         if await tryVisionOSRetry(video: video) { return }
+        let legacyDeadline = ContinuousClock.now + PlaybackTuning.legacyFallbackBudget
         prepareLegacyStreamLoading(video: video)
         #if canImport(WebKit)
         if await tryCachedWebViewHLS(video: video, playerInfo: playerInfo, cached: cached) { return }
@@ -60,9 +61,19 @@ extension PlaybackViewModel {
             finishWinningFallbackPath(path, video: video, playerInfo: playerInfo, cached: cached)
             return
         }
-        if await trySerialWebViewHLS(video: video, playerInfo: playerInfo, cached: cached) { return }
+        // A serial extraction runs to its own timeout; start it only if that still fits the budget.
+        if ContinuousClock.now + .seconds(PlaybackTuning.webViewExtractionTimeout) <= legacyDeadline,
+            await trySerialWebViewHLS(video: video, playerInfo: playerInfo, cached: cached)
+        {
+            return
+        }
         #endif
         for attempt in 1...3 {
+            // The first client round always runs; later rounds only within the budget.
+            if attempt > 1 && ContinuousClock.now >= legacyDeadline {
+                playerLog.notice("⏱ legacy fallback budget spent — skipping retry \(attempt)/3 for \(video.id)")
+                break
+            }
             // true also on IP block or cancellation: either way stop retrying.
             let shouldStop = await retryFallbackClients(video: video, attempt: attempt)
             if shouldStop { return }
