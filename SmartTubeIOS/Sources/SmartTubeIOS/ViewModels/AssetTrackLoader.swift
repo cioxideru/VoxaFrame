@@ -1,4 +1,7 @@
 import AVFoundation
+import SmartTubeIOSCore
+
+private let trackLoaderLog = ViewModelLogger(category: "Player")
 
 /// Video and audio tracks loaded from a pair of remote assets.
 /// AVAssetTrack is not Sendable; the immutable arrays pass once through the race stream
@@ -27,6 +30,10 @@ func loadTracksRacingTimeout(
             let (vv, aa) = try await (videoTracks, audioTracks)
             raceCont.yield(LoadedAssetTracks(video: vv, audio: aa))
         } catch {
+            let underlying = (error as NSError).userInfo[NSUnderlyingErrorKey] as? NSError
+            trackLoaderLog.error(
+                "❌ loadTracks failed: \(ViewModelLogger.errorSummary(error)) underlying=\(ViewModelLogger.errorSummary(underlying))"
+            )
             raceCont.yield(nil)
         }
         raceCont.finish()

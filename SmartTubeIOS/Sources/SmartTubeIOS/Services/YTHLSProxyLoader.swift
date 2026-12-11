@@ -125,6 +125,13 @@ final class YTHLSProxyLoader: NSObject, AVAssetResourceLoaderDelegate, @unchecke
             if httpResp.statusCode >= 400 {
                 let errBody = String(data: data.prefix(300), encoding: .utf8) ?? "<binary>"
                 proxyLog.error("[HLSProxy] ERROR body: \(errBody as NSString)")
+                // Fail the request: an HTML error page handed to AVPlayer as a playlist
+                // hides the real cause behind a later -12646 parse failure.
+                loadingRequest.finishLoading(
+                    with: NSError(
+                        domain: NSURLErrorDomain, code: NSURLErrorBadServerResponse,
+                        userInfo: ["HTTPStatusCode": httpResp.statusCode]))
+                return
             }
 
             // Determine whether this resource is an HLS playlist.

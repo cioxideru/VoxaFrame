@@ -522,3 +522,23 @@ Owners below are roles for follow-up, not evidence that someone has accepted a n
   simulator (guest). NOT RUN on a device or signed in: background refresh and delivered new-upload notifications,
   YouTube progress on channel pages, Watch Later auto-download on Wi-Fi and its pause on a metered network, a
   whole-playlist download, and the lock-screen cover of an audio-only entry.
+
+## OQ-0031 — VISIONOS HLS media playlists answer 404 for single videos
+
+- Status: open; owner: playback maintainer; basis: device log on iPad, 2026-12-11.
+- `WamfG5QiDqQ` (formats re-encoded about 2.5 h earlier, auto-dubbed audio added): the VISIONOS
+  `/player` answers OK and its HLS master answers 200, but every H.264 (229–232, 269, 270) and AAC
+  (233, 234) media playlist answers 404; VP9 playlists (602–625) answer 200 but have no working audio.
+  Reproduced from a Mac with the same client identity. 17 other feed videos, one only 0.6 h old,
+  played normally, so this is a YouTube-side fault of single videos, not a client break.
+- None of the fallbacks plays such a video: WEB_EMBEDDED_PLAYER answers "This video is unavailable",
+  WEB Safari has cipher-protected URLs only, and the WKWebView extraction times out twice (about 40 s
+  and 9 s), so the player shows "Still loading…" for a long time before the final error.
+- VISIONOS direct adaptive URLs (`rqh=1`) are no way out: the CDN answers 403 to an open range
+  (`bytes=0-`, which AVFoundation sends) and to ranges of 8 MiB or more, and after about 18 MB read
+  in seconds it refuses every range away from the read position. Merging them would need a resource
+  loader that reads in bounded chunks at playback pace; that is unproven.
+- Next step: recheck `WamfG5QiDqQ` (or the next video that fails this way) a day later to learn
+  whether the 404s clear by themselves; if they persist, decide between a paced chunked loader and
+  shortening the WKWebView waits so the error appears sooner. Acceptance: such a video plays or
+  shows its error within 15 s.

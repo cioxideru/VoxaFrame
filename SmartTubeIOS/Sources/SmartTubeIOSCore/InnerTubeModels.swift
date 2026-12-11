@@ -169,12 +169,16 @@ public struct PlayerInfo: Sendable {
     }
 
     /// Best adaptive audio-only MP4 URL.
-    /// Used together with bestAdaptiveVideoURL for the merge fallback.
+    /// Used together with bestAdaptiveVideoURL for the merge fallback. A video with
+    /// auto-dubbed tracks lists one audio format per language; dubbed tracks are used
+    /// only when no other audio exists, so the merge plays the original voice.
     public var bestAdaptiveAudioURL: URL? {
         let audioOnly = formats.filter {
             $0.mimeType.hasPrefix("audio/mp4") && $0.url != nil
         }
-        return audioOnly.sorted { ($0.bitrate ?? 0) > ($1.bitrate ?? 0) }.first?.url
+        let undubbed = audioOnly.filter { $0.isOriginalAudio != false }
+        let candidates = undubbed.isEmpty ? audioOnly : undubbed
+        return candidates.sorted { ($0.bitrate ?? 0) > ($1.bitrate ?? 0) }.first?.url
     }
 
     /// Returns `true` when all adaptive video-only MP4 formats are SABR streams
