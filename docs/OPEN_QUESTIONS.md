@@ -543,6 +543,12 @@ Owners below are roles for follow-up, not evidence that someone has accepted a n
   `PlaybackTuning.legacyFallbackBudget` (12 s) the serial extraction and the second and third
   client rounds are skipped. A cold WKWebView extraction (historically up to 40 s) can no longer
   win; time to the error on a device is NOT RUN (the iPad was locked).
+- Second case, 2026-12-12 (iPad log): `QADxylSHun0` fails the same way — VISIONOS master 200, every
+  H.264 and AAC media playlist (229–233, 269, 270) 404, TV SABR GET 403, WKWebView extraction times out
+  at 10 s, WEB/iOS/Android answers have cipher-protected URLs only. Error shown 13 s after the tap.
+  The Android answer had no `formats`, so the muxed last resort (Android-only) never ran. Trying every
+  client's itag 18 instead was built and checked on the iPad, and did not help: MWEB's itag 18 fails
+  at once with AVFoundation -11828 and TVAuth's is a SABR URL (`c=TVHTML5`). The change was dropped.
 - Next step: on the iPad, time `WamfG5QiDqQ` (or the next video that fails this way) from tap to
   error, and recheck a day later whether its 404s cleared by themselves. Acceptance: such a video
   plays or shows its error within 15 s.
