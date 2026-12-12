@@ -538,13 +538,13 @@ extension InnerTubeAPI {
         guard hlsURL != nil || !formats.isEmpty else {
             throw APIError.unavailable("This video is unavailable")
         }
-        // If streamingData is present but every format URL is nil, the server returned
-        // cipher-protected URLs that we cannot decode (signatureCipher / cipher fields).
+        // If streamingData is present but every format URL is nil, the formats are ciphered
+        // (signatureCipher) or SABR-only; the error log says which. Neither is decoded here.
         // Treat this as unavailable so the caller's fallback chain (Android client) fires
         // rather than surfacing a confusing "No stream URL" decoding error.
         let hasAnyURL = hlsURL != nil || formats.contains { $0.url != nil }
         if !hasAnyURL {
-            tubeLog.error("❌ parsePlayerInfo: streamingData present but all format URLs are nil (cipher-protected?)")
+            tubeLog.error("❌ parsePlayerInfo: no format URLs — \(Self.urlSummary(streamingData), privacy: .public)")
             throw APIError.unavailable("Stream URLs require decryption — not supported by this client")
         }
         let endCards = parseEndCards(from: json)
@@ -552,6 +552,17 @@ extension InnerTubeAPI {
         return PlayerInfo(
             video: video, formats: formats, hlsURL: hlsURL, dashURL: dashURL, captionTracks: captionTracks,
             trackingURLs: trackingURLs, endCards: endCards)
+    }
+
+    /// How a response's formats carry their URLs: plain, ciphered (`signatureCipher`), or neither, which
+    /// leaves only the SABR stream (OQ-0031: every client answered SABR-only for the affected videos).
+    static func urlSummary(_ streamingData: [String: Any]?) -> String {
+        let entries =
+            (streamingData?["formats"] as? [[String: Any]] ?? [])
+            + (streamingData?["adaptiveFormats"] as? [[String: Any]] ?? [])
+        let ciphered = entries.filter { $0["signatureCipher"] != nil || $0["cipher"] != nil }.count
+        let plain = entries.filter { $0["url"] != nil }.count
+        return "plain=\(plain) ciphered=\(ciphered) sabrOnly=\(entries.count - plain - ciphered) of \(entries.count)"
     }
 
     private func withAudioMetadata(_ format: VideoFormat, raw: [String: Any]?) -> VideoFormat {

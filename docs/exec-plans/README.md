@@ -29,6 +29,8 @@ tracks unfinished work, debt, missing verification, and decisions.
 
 ## Completed
 
+- [PLAN-0059: Solve `sig` and `n` challenges for the TV client](completed/stream-challenge-solver.md) — cancelled: the JavaScriptCore EJS solver worked on the iPad, but every client answered the OQ-0031 video with SABR-only formats, nothing ciphered to solve; code removed, a per-answer log of URL kinds kept.
+
 - [PLAN-0058: Third batch from neighbouring forks](completed/fork-batch3-0058.md) — audio-only downloads with saved covers, whole-playlist downloads grouped in Offline, opt-in Watch Later auto-download (Wi-Fi only, per account), YouTube progress on channel pages with one versioned session publication, opt-in new-upload notifications; four branches, Codex review, merged with PLAN-0057; device checks in OQ-0030.
 
 - [PLAN-0057: Second batch from neighbouring forks](completed/fork-batch2-0057.md) — media services reset recovery, external display, lock-screen progress and chapters, patient stall recovery, download pause, free space, Offline without a network, channel search, sized iPad thumbnails, pull-to-refresh keeps lists; five branches, Codex review, two acceptance fixes in the simulator, verify passed; device checks in OQ-0029.

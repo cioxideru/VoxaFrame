@@ -549,6 +549,11 @@ Owners below are roles for follow-up, not evidence that someone has accepted a n
   The Android answer had no `formats`, so the muxed last resort (Android-only) never ran. Trying every
   client's itag 18 instead was built and checked on the iPad, and did not help: MWEB's itag 18 fails
   at once with AVFoundation -11828 and TVAuth's is a SABR URL (`c=TVHTML5`). The change was dropped.
+- Solving ciphered URLs does not help (PLAN-0059, 2026-12-12): with yt-dlp's EJS solver running in
+  JavaScriptCore, the iPad log showed that no client sends `signatureCipher` for `QADxylSHun0` —
+  TVAuth, WEB Safari, MWEB, iOS and Android all answer formats with neither `url` nor cipher, only
+  `serverAbrStreamingUrl` (SABR). The earlier log text "cipher-protected?" was a guess; it now prints
+  `plain/ciphered/sabrOnly` counts. The only remaining way is a SABR (UMP) client, which no fork has.
 - Next step: on the iPad, time `WamfG5QiDqQ` (or the next video that fails this way) from tap to
   error, and recheck a day later whether its 404s cleared by themselves. Acceptance: such a video
   plays or shows its error within 15 s.
