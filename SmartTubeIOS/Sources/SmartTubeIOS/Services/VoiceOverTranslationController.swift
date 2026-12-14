@@ -39,6 +39,20 @@ final class VoiceOverTranslationController {
         let originalAudioHLSURL: URL?
         let originalAudioUserAgent: String
         var isOfflineVideo = false
+        /// Writes the original audio to a file when no URL serves it (SABR playback); preferred over the URLs.
+        var originalAudioWriter: OriginalAudioWriter?
+    }
+
+    /// Produces the original audio as a file; two writers are equal only if they are the same one.
+    struct OriginalAudioWriter: Equatable, Sendable {
+        let write: @Sendable (URL) async throws -> Void
+        private let id = UUID()
+
+        init(write: @escaping @Sendable (URL) async throws -> Void) {
+            self.write = write
+        }
+
+        static func == (lhs: Self, rhs: Self) -> Bool { lhs.id == rhs.id }
     }
 
     private(set) var state: State = .idle
@@ -305,6 +319,19 @@ final class VoiceOverTranslationController {
 
     /// Downloads the original audio to disk and uploads bounded parts.
     private func uploadOriginalAudio(_ request: Request, translationId: String) async throws {
+        if let writer = request.originalAudioWriter {
+            let file = FileManager.default.temporaryDirectory
+                .appendingPathComponent("vot-audio-\(UUID().uuidString).mp4")
+            defer {
+                do { try FileManager.default.removeItem(at: file) } catch {
+                    votLog.error("Audio cleanup failed: \(error.localizedDescription)")
+                }
+            }
+            try await writer.write(file)
+            try Task.checkCancellation()
+            try await client.uploadAudio(videoId: request.videoId, translationId: translationId, fileURL: file)
+            return
+        }
         // Local playback has no PlayerInfo. Resolve online audio only if Yandex asks for it.
         if request.isOfflineVideo, request.originalAudioURL == nil, request.originalAudioHLSURL == nil, let api {
             let info = try await api.fetchPlayerInfoVisionOS(videoId: request.videoId)

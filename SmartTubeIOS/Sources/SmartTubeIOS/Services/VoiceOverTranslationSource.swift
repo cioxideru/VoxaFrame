@@ -10,6 +10,7 @@ protocol YandexVOTServing: Sendable {
     func uploadOriginalAudio(
         videoId: String, translationId: String, directURL: URL?, hlsURL: URL?, userAgent: String
     ) async throws
+    func uploadAudio(videoId: String, translationId: String, fileURL: URL) async throws
 }
 
 extension YandexVOTClient: YandexVOTServing {}

@@ -84,6 +84,9 @@ actor OfflineVOTProbe: YandexVOTServing {
     ) {
         uploads.append(videoId)
     }
+    func uploadAudio(videoId: String, translationId: String, fileURL: URL) {
+        uploads.append(videoId)
+    }
 }
 
 @MainActor

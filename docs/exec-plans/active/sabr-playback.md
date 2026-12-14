@@ -36,3 +36,4 @@ otherwise YouTube asks for attestation about a minute in. BotGuard gets 8 s
 | 3 | PO token bound to the request's visitorData; refreshed at most every 30 s | iPad: first run without it failed with "attestation required" at about 90 s | done |
 | 4 | Long playback, seeking and quality switching on the iPad | NOT RUN: the log stream stopped 5 s into the second run | open |
 | 5 | Audio tracks (dubbed/original), quality picker labels, tvOS check | not started | open |
+| 6 | Player metadata (captions, tracking, end cards) from the same VISIONOS response; Yandex voice-over uploads the original audio written from its own SABR session | `SabrWireFormatTests` (8 tests); iOS/tvOS builds. NOT RUN on the iPad: a video Yandex has not translated yet | open |

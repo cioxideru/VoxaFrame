@@ -16,9 +16,10 @@ extension InnerTubeAPI {
     /// `n` challenge on its server URL, and the streaming PO token only matters once YouTube asks for
     /// attestation. `visitorData` is the session the PO token was minted for; without it the API's own
     /// visionOS visitorData is used. Throws `SabrStreamError.noSabrStream` when there is no SABR stream.
-    public func fetchSabrManifestVisionOS(
+    /// The same response gives the player its metadata: captions, tracking URLs and end cards.
+    public func fetchSabrPlaybackVisionOS(
         videoId: String, visitorData: String? = nil, poToken: String = ""
-    ) async throws -> SabrManifest {
+    ) async throws -> SabrPlayback {
         var clientFields = (visionOSClientContext["client"] as? [String: Any]) ?? [:]
         if let visitorData, !visitorData.isEmpty {
             clientFields["visitorData"] = visitorData
@@ -31,15 +32,25 @@ extension InnerTubeAPI {
         body["racyCheckOk"] = true
         body["contentCheckOk"] = true
         let json = try await postVisionOS(body: body, videoId: videoId)
-        return try SabrManifestParser.manifest(
+        let manifest = try SabrManifestParser.manifest(
             from: json, videoId: videoId, poToken: poToken, client: Self.visionOSSabrClient)
+        let parsed = try parsePlayerInfo(from: json, videoId: videoId, requiresStreamURL: false)
+        return SabrPlayback(manifest: manifest, info: .localStream(from: parsed))
     }
 }
 
+/// A SABR stream and the player response's metadata for it.
+public struct SabrPlayback: Sendable {
+    public let manifest: SabrManifest
+    public let info: PlayerInfo
+}
+
 extension PlayerInfo {
-    /// Metadata-only info for a stream played from a local server (SABR): no formats, manifests or tracks.
-    public static func localStream(video: Video) -> PlayerInfo {
+    /// `info` for a stream played from a local server (SABR): its metadata, without the formats and
+    /// manifests the server replaces (their URLs are absent or refused).
+    public static func localStream(from info: PlayerInfo) -> PlayerInfo {
         PlayerInfo(
-            video: video, formats: [], hlsURL: nil, dashURL: nil, captionTracks: [], trackingURLs: nil, endCards: [])
+            video: info.video, formats: [], hlsURL: nil, dashURL: nil, captionTracks: info.captionTracks,
+            trackingURLs: info.trackingURLs, endCards: info.endCards)
     }
 }

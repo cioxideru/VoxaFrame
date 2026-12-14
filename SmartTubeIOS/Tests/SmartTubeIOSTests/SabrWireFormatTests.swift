@@ -110,4 +110,35 @@ struct SabrWireFormatTests {
                 from: json, videoId: "abc", poToken: "", client: InnerTubeAPI.visionOSSabrClient)
         }
     }
+
+    @Test("A SABR-only player response keeps its captions and drops its URL-less formats")
+    func sabrOnlyPlayerInfo() async throws {
+        let api = InnerTubeAPI()
+        await #expect(throws: (any Error).self) {
+            try await api.parsePlayerInfo(from: Self.sabrOnlyResponse(), videoId: "v")
+        }
+        let parsed = try await api.parsePlayerInfo(
+            from: Self.sabrOnlyResponse(), videoId: "v", requiresStreamURL: false)
+        let info = PlayerInfo.localStream(from: parsed)
+        #expect(info.formats.isEmpty && info.hlsURL == nil)
+        #expect(info.originalAudioLanguageCandidates == ["de"])
+    }
+
+    private static func sabrOnlyResponse() -> [String: Any] {
+        [
+            "playabilityStatus": ["status": "OK"],
+            "videoDetails": ["title": "T", "author": "A", "lengthSeconds": "60"],
+            "streamingData": [
+                "serverAbrStreamingUrl": "https://example.invalid/sabr",
+                "adaptiveFormats": [["itag": 140, "mimeType": "audio/mp4; codecs=\"mp4a.40.2\""]],
+            ],
+            "captions": [
+                "playerCaptionsTracklistRenderer": [
+                    "captionTracks": [
+                        ["baseUrl": "https://example.invalid/c", "languageCode": "de", "vssId": "a.de", "kind": "asr"]
+                    ]
+                ]
+            ],
+        ]
+    }
 }

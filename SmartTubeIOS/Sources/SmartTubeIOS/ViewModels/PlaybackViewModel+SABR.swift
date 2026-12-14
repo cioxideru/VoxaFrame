@@ -10,10 +10,25 @@ final class SabrPlaybackHost {
     static let shared = SabrPlaybackHost()
 
     private(set) var server: SabrHLSServer?
+    private var poTokenRefresher: (@Sendable () async throws -> String)?
 
-    func replace(with server: SabrHLSServer?) {
+    func replace(with server: SabrHLSServer?, poTokenRefresher: (@Sendable () async throws -> String)? = nil) {
         self.server?.stop()
         self.server = server
+        self.poTokenRefresher = poTokenRefresher
+    }
+
+    /// Writes the original audio of `videoId` while it plays over SABR, for a Yandex voice-over upload.
+    /// A session of its own fetches it, so playback keeps its request queue and segment cache.
+    func originalAudioWriter(videoId: String) -> VoiceOverTranslationController.OriginalAudioWriter? {
+        guard let server, server.manifest.videoId == videoId else { return nil }
+        let manifest = server.manifest
+        let format = server.audioFormat
+        let refresher = poTokenRefresher
+        return .init { file in
+            let session = SabrSession(manifest: manifest, poTokenRefresher: refresher)
+            try await session.writeTrack(of: format, to: file)
+        }
     }
 }
 
@@ -32,8 +47,9 @@ extension PlaybackViewModel {
         let poToken = binding?.token ?? ""
         let visitorData = binding?.visitorData
         do {
-            let manifest = try await api.fetchSabrManifestVisionOS(
+            let playback = try await api.fetchSabrPlaybackVisionOS(
                 videoId: video.id, visitorData: visitorData, poToken: poToken)
+            let manifest = playback.manifest
             let session = SabrSession(manifest: manifest, poTokenRefresher: Self.sabrPoTokenRefresher)
             let server = try SabrHLSServer(manifest: manifest, session: session)
             let url = try await server.start()
@@ -41,12 +57,13 @@ extension PlaybackViewModel {
                 server.stop()
                 return false
             }
-            SabrPlaybackHost.shared.replace(with: server)
+            SabrPlaybackHost.shared.replace(with: server, poTokenRefresher: Self.sabrPoTokenRefresher)
             playerLog.notice(
                 "[SABR] manifest formats=\(manifest.formats.count) pot=\(!poToken.isEmpty) variants=\(server.videoFormats.count) in \(ContinuousClock.now - started)"
             )
-            let info = PlayerInfo.localStream(video: video)
-            if await attemptURL(url, for: video, info: info, label: "SABR") {
+            playerLog.notice(
+                "[SABR] captions=\(playback.info.captionTracks.count) tracking=\(playback.info.trackingURLs != nil)")
+            if await attemptURL(url, for: video, info: playback.info, label: "SABR") {
                 playerLog.notice("[SABR] ✅ playback started in \(ContinuousClock.now - started)")
                 return true
             }

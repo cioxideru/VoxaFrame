@@ -55,7 +55,10 @@ extension PlaybackViewModel {
                 originalAudioURL: audioURL,
                 originalAudioHLSURL: info.hlsURL,
                 originalAudioUserAgent: info.isFromVisionOSClient
-                    ? InnerTubeClients.VisionOS.userAgent : InnerTubeClients.iOS.userAgent
+                    ? InnerTubeClients.VisionOS.userAgent : InnerTubeClients.iOS.userAgent,
+                // SABR playback has no audio URL: the audio comes from the SABR stream itself.
+                originalAudioWriter: audioURL == nil && info.hlsURL == nil
+                    ? SabrPlaybackHost.shared.originalAudioWriter(videoId: video.id) : nil
             ),
             mainPlayer: player,
             setVideoPlaying: { [weak self] playing in self?.setPlayingForVoiceOver(playing) }
