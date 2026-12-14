@@ -2,6 +2,8 @@ import Foundation
 
 /// Shared timing values for initial playback, fallback attempts and quality changes.
 enum PlaybackTuning {
+    /// SABR waits this long for BotGuard to prepare a PO token before streaming without one (Mobius waits 8 s).
+    static let sabrPoTokenWait: Duration = .seconds(8)
     /// The SponsorBlock skip button takes the tvOS remote's focus; like Skip Intro, it leaves after this
     /// much playback inside the segment.
     static let sponsorSkipButtonDuration: TimeInterval = 5

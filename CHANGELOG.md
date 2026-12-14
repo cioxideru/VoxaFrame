@@ -8,6 +8,7 @@ All notable changes to VoxaFrame and its SmartTube predecessor are documented he
 
 ### Added
 
+- Videos that YouTube serves only over its SABR streaming protocol play again: when the regular HLS stream is refused, the app streams the video over SABR through a small server on the device itself (PLAN-0060).
 - Downloads can be paused and resumed one by one, and a paused download keeps what it has already fetched. The Offline screen shows the free space on the device next to the space it uses, where the toolbar has room, and warns when the device is nearly full or the queued downloads will not fit; the download sheet shows the same warning (PLAN-0057).
 - Without a network the app opens on Offline, and a banner offers Offline when the connection drops (PLAN-0057).
 - The Channels list has a search field, on Apple TV too (PLAN-0057).

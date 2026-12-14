@@ -558,6 +558,10 @@ Owners below are roles for follow-up, not evidence that someone has accepted a n
   (GPL-3.0; port of LibreTube's `SabrClient.kt`: WEB client, BotGuard PO token, UMP/protobuf session,
   local HLS server for AVPlayer; about 2 000 lines) and [verback2308/Opaline](https://github.com/verback2308/Opaline)
   (GPL-3.0, UIKit, SABR to local HLS); the protocol reference is [LuanRT/googlevideo](https://github.com/LuanRT/googlevideo) (MIT).
+- SABR client ported from Mobius (PLAN-0060, 2026-12-14): `QADxylSHun0` plays on the iPad over
+  SABR through a local HLS server, readyToPlay 2 s after the tap. A first run whose `/player`
+  visitorData differed from the PO token's failed with "attestation required" after about 90 s; the
+  request now carries the token's visitorData. Long playback, seeking and audio tracks are unchecked.
 - Next step: on the iPad, time `WamfG5QiDqQ` (or the next video that fails this way) from tap to
   error, and recheck a day later whether its 404s cleared by themselves. Acceptance: such a video
   plays or shows its error within 15 s.

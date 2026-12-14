@@ -81,6 +81,17 @@ extension PlaybackViewModel {
                 return
             #endif
 
+            case "sabr":
+                if await trySabrPlayback(video: video) {
+                    probeStreamResult = "SABR"
+                    playerLog.notice("[probe] ✅ sabr succeeded for \(video.id)")
+                } else {
+                    playerLog.error("[probe] ❌ sabr failed for \(video.id)")
+                    error = APIError.unavailable("SABR playback failed")
+                    isLoading = false
+                }
+                return
+
             default:
                 playerLog.error("[probe] unknown method '\(method)' — failing")
                 error = APIError.unavailable("Unknown stream method '\(method)'")

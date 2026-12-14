@@ -53,6 +53,8 @@ extension PlaybackViewModel {
         // that AVPlayer plays natively (VP9 through 2160p, else H.264 through 1080p). Tried first on every
         // platform — the WKWebView/BotGuard paths below wait up to `PlaybackTuning.webViewExtractionTimeout`.
         if await tryVisionOSRetry(video: video) { return }
+        // SABR, YouTube's own streaming protocol, plays videos whose VISIONOS HLS playlists are refused (OQ-0031).
+        if await trySabrPlayback(video: video) { return }
         let legacyDeadline = ContinuousClock.now + PlaybackTuning.legacyFallbackBudget
         prepareLegacyStreamLoading(video: video)
         #if canImport(WebKit)

@@ -173,8 +173,9 @@ extension PlaybackViewModel {
         // back to muxed 360p as Phase 2 if all adaptive attempts fail.
         // VISIONOS HLS needs its own policy (codec-filtered master, visionOS UA) —
         // also when the VISIONOS response comes back from VideoPreloadCache on a replay.
-        if let preferredHLSInfo = visionOSHLSInfo
-            ?? (info.hlsURL != nil && (info.isFromVisionOSClient || effectiveQuality != .auto) ? info : nil)
+        if !StreamMethodProbeSupport.skipsPrimaryHLS,
+            let preferredHLSInfo = visionOSHLSInfo
+                ?? (info.hlsURL != nil && (info.isFromVisionOSClient || effectiveQuality != .auto) ? info : nil)
         {
             let label = preferredHLSInfo.isFromVisionOSClient ? "VisionOS" : "iOS"
             if await tryAllStreams(video: video, info: preferredHLSInfo, label: label, skipMuxed: true) {
@@ -187,7 +188,7 @@ extension PlaybackViewModel {
             await exhaustiveRetry(video: video, originalError: nil, playerInfo: info, cached: cached)
             return
         }
-        if info.hlsURL == nil {
+        if info.hlsURL == nil || StreamMethodProbeSupport.skipsPrimaryHLS {
             playerLog.notice(
                 "⚠️ iOS response: no HLS — routing to exhaustiveRetry for adaptive quality before muxed fallback")
             await exhaustiveRetry(video: video, originalError: nil, playerInfo: info, cached: cached)

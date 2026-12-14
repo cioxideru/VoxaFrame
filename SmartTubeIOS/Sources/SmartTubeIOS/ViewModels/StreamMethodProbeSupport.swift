@@ -31,5 +31,9 @@ public enum StreamMethodProbeSupport {
         "web-creator",
         "web-auth",
         "wkwebview-hls",
+        "sabr",
     ]
+
+    /// The SABR probe skips the primary VISIONOS HLS path, which would otherwise play first.
+    public static var skipsPrimaryHLS: Bool { forcedStreamMethod == "sabr" }
 }
