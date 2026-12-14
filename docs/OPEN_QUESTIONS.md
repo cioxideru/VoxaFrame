@@ -553,7 +553,11 @@ Owners below are roles for follow-up, not evidence that someone has accepted a n
   JavaScriptCore, the iPad log showed that no client sends `signatureCipher` for `QADxylSHun0` —
   TVAuth, WEB Safari, MWEB, iOS and Android all answer formats with neither `url` nor cipher, only
   `serverAbrStreamingUrl` (SABR). The earlier log text "cipher-protected?" was a guess; it now prints
-  `plain/ciphered/sabrOnly` counts. The only remaining way is a SABR (UMP) client, which no fork has.
+  `plain/ciphered/sabrOnly` counts. The only remaining way is a SABR (UMP) client, which no fork of
+  upstream has. Swift SABR clients exist elsewhere (checked 2026-12-14): [szymboro/Mobius](https://github.com/szymboro/Mobius)
+  (GPL-3.0; port of LibreTube's `SabrClient.kt`: WEB client, BotGuard PO token, UMP/protobuf session,
+  local HLS server for AVPlayer; about 2 000 lines) and [verback2308/Opaline](https://github.com/verback2308/Opaline)
+  (GPL-3.0, UIKit, SABR to local HLS); the protocol reference is [LuanRT/googlevideo](https://github.com/LuanRT/googlevideo) (MIT).
 - Next step: on the iPad, time `WamfG5QiDqQ` (or the next video that fails this way) from tap to
   error, and recheck a day later whether its 404s cleared by themselves. Acceptance: such a video
   plays or shows its error within 15 s.
